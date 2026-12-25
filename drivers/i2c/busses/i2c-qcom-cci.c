@@ -4,6 +4,7 @@
 
 #include <linux/clk.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/io.h>
 #include <linux/interrupt.h>
@@ -11,6 +12,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 
 #define CCI_HW_VERSION				0x0
 #define CCI_RESET_CMD				0x004
@@ -127,6 +129,7 @@ struct cci {
 	const struct cci_data *data;
 	struct clk_bulk_data *clocks;
 	int nclocks;
+	struct regulator *vbus;	/* the bus pull-ups, optional */
 	struct cci_master master[NUM_MASTERS];
 };
 
@@ -422,12 +425,14 @@ static int cci_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 {
 	struct cci_master *cci_master = i2c_get_adapdata(adap);
 	struct cci *cci = cci_master->cci;
+	bool again = true;
 	int i, ret;
 
 	ret = pm_runtime_get_sync(cci->dev);
 	if (ret < 0)
 		goto err;
 
+retry:
 	for (i = 0; i < num; i++) {
 		if (msgs[i].flags & I2C_M_RD)
 			ret = cci_i2c_read(cci, cci_master->master,
@@ -440,6 +445,15 @@ static int cci_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 
 		if (ret < 0)
 			break;
+	}
+
+	/*
+	 * Nothing was sent if the controller took the bus for busy, and the
+	 * timeout has reset it.
+	 */
+	if (ret == -ETIMEDOUT && !i && again) {
+		again = false;
+		goto retry;
 	}
 
 	if (!ret)
@@ -461,21 +475,43 @@ static const struct i2c_algorithm cci_algo = {
 	.functionality = cci_func,
 };
 
-static int cci_enable_clocks(struct cci *cci)
+/*
+ * With the pull-ups' rail off both lines are low. If it goes while the
+ * controller runs, SDA may fall before SCL: that is a START condition, and the
+ * controller then waits for the end of a transfer that never comes. So the rail
+ * comes up before the clocks and goes after them.
+ */
+static int cci_power_on(struct cci *cci)
 {
-	return clk_bulk_prepare_enable(cci->nclocks, cci->clocks);
+	int ret;
+
+	if (cci->vbus) {
+		ret = regulator_enable(cci->vbus);
+		if (ret)
+			return ret;
+
+		usleep_range(200, 300);
+	}
+
+	ret = clk_bulk_prepare_enable(cci->nclocks, cci->clocks);
+	if (ret && cci->vbus)
+		regulator_disable(cci->vbus);
+
+	return ret;
 }
 
-static void cci_disable_clocks(struct cci *cci)
+static void cci_power_off(struct cci *cci)
 {
 	clk_bulk_disable_unprepare(cci->nclocks, cci->clocks);
+	if (cci->vbus)
+		regulator_disable(cci->vbus);
 }
 
 static int __maybe_unused cci_suspend_runtime(struct device *dev)
 {
 	struct cci *cci = dev_get_drvdata(dev);
 
-	cci_disable_clocks(cci);
+	cci_power_off(cci);
 	return 0;
 }
 
@@ -484,7 +520,7 @@ static int __maybe_unused cci_resume_runtime(struct device *dev)
 	struct cci *cci = dev_get_drvdata(dev);
 	int ret;
 
-	ret = cci_enable_clocks(cci);
+	ret = cci_power_on(cci);
 	if (ret)
 		return ret;
 
@@ -570,7 +606,15 @@ static int cci_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "not enough clocks in DT\n");
 	cci->nclocks = ret;
 
-	ret = cci_enable_clocks(cci);
+	cci->vbus = devm_regulator_get_optional(dev, "vbus");
+	if (IS_ERR(cci->vbus)) {
+		if (PTR_ERR(cci->vbus) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(cci->vbus),
+					     "failed to get the bus supply\n");
+		cci->vbus = NULL;
+	}
+
+	ret = cci_power_on(cci);
 	if (ret < 0)
 		return ret;
 
@@ -578,13 +622,13 @@ static int cci_probe(struct platform_device *pdev)
 
 	ret = platform_get_irq(pdev, 0);
 	if (ret < 0)
-		goto disable_clocks;
+		goto power_off;
 	cci->irq = ret;
 
 	ret = devm_request_irq(dev, cci->irq, cci_isr, 0, dev_name(dev), cci);
 	if (ret < 0) {
 		dev_err(dev, "request_irq failed, ret: %d\n", ret);
-		goto disable_clocks;
+		goto power_off;
 	}
 
 	val = readl(cci->base + CCI_HW_VERSION);
@@ -592,7 +636,7 @@ static int cci_probe(struct platform_device *pdev)
 
 	ret = cci_reset(cci);
 	if (ret < 0)
-		goto disable_clocks;
+		goto power_off;
 
 	pm_runtime_set_autosuspend_delay(dev, MSEC_PER_SEC);
 	pm_runtime_use_autosuspend(dev);
@@ -622,8 +666,8 @@ error_i2c:
 			of_node_put(cci->master[i].adap.dev.of_node);
 		}
 	}
-disable_clocks:
-	cci_disable_clocks(cci);
+power_off:
+	cci_power_off(cci);
 
 	return ret;
 }
@@ -642,6 +686,8 @@ static void cci_remove(struct platform_device *pdev)
 	}
 
 	pm_runtime_disable(&pdev->dev);
+	if (!pm_runtime_status_suspended(&pdev->dev))
+		cci_power_off(cci);
 	pm_runtime_set_suspended(&pdev->dev);
 }
 
