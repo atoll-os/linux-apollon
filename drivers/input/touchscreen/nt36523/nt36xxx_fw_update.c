@@ -711,7 +711,8 @@ static int32_t nvt_download_firmware_hw_crc(void)
 			}
 		}
 
-		/* clear fw reset status & enable fw crc check */
+		/* enable bootloader crc (TDDI), clear fw reset status & enable fw crc check */
+		nvt_bld_crc_enable();
 		nvt_fw_crc_enable();
 
 		/* Set Boot Ready Bit */

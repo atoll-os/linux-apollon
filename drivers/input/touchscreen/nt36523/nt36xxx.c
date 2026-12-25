@@ -43,6 +43,7 @@ uint8_t esd_retry = 0;
 
 struct nvt_ts_data *ts;
 static struct drm_panel_follower_funcs nt36xxx_panel_follower_funcs;
+static bool nvt_shutting_down;
 
 #if BOOT_UPDATE_FIRMWARE
 static struct workqueue_struct *nvt_fwu_wq;
@@ -241,6 +242,23 @@ Description:
 return:
 	N/A.
 *******************************************************/
+void nvt_bld_crc_enable(void)
+{
+	uint8_t buf[2] = {0};
+	uint32_t addr = ts->desc->bld_crc_en_addr;
+
+	if (!addr)
+		return;
+
+	nvt_set_page(addr);
+	buf[0] = addr & 0x7F;
+	buf[1] = 0xFF;
+	CTP_SPI_READ(ts->client, buf, 2);
+	buf[0] = addr & 0x7F;
+	buf[1] = buf[1] | (0x01 << 7);
+	CTP_SPI_WRITE(ts->client, buf, 2);
+}
+
 void nvt_fw_crc_enable(void)
 {
 	uint8_t buf[4] = {0};
@@ -648,13 +666,13 @@ static int32_t nvt_parse_dt(struct device *dev)
 	struct device_node *np = dev->of_node;
 	int32_t ret = 0;
 
-#if NVT_TOUCH_SUPPORT_HW_RST
 	ts->reset_gpiod = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ts->reset_gpiod))
 		return PTR_ERR(ts->reset_gpiod);
-	ts->reset_gpio = desc_to_gpio(ts->reset_gpiod);
-	NVT_LOG("reset-gpio=%d\n", ts->reset_gpio);
-#endif
+	if (ts->reset_gpiod) {
+		ts->reset_gpio = desc_to_gpio(ts->reset_gpiod);
+		NVT_LOG("reset-gpio=%d\n", ts->reset_gpio);
+	}
 	ts->irq_gpiod = devm_gpiod_get_optional(dev, "irq", GPIOD_IN);
 	if (IS_ERR(ts->irq_gpiod))
 		return PTR_ERR(ts->irq_gpiod);
@@ -1258,9 +1276,8 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	//---eng reset before TP_RESX high
 	nvt_eng_reset();
 
-#if NVT_TOUCH_SUPPORT_HW_RST
-	gpio_set_value(ts->reset_gpio, 1);
-#endif
+	if (ts->reset_gpiod)
+		gpiod_set_value_cansleep(ts->reset_gpiod, 0); /* TP_RESX high */
 
 	int32_t retry_count = 0;
 	// need 10ms delay after POR(power on reset)
@@ -1561,6 +1578,7 @@ return:
 *******************************************************/
 static void nvt_ts_remove(struct spi_device *client)
 {
+	nvt_shutting_down = true;
 	NVT_LOG("Removing driver...\n");
 
 #if NVT_TOUCH_ESD_PROTECT
@@ -1610,6 +1628,7 @@ static void nvt_ts_remove(struct spi_device *client)
 
 static void nvt_ts_shutdown(struct spi_device *client)
 {
+	nvt_shutting_down = true;
 	NVT_LOG("Shutdown driver...\n");
 
 	nvt_irq_enable(false);
@@ -1758,9 +1777,8 @@ static int32_t nvt_ts_resume(struct device *dev)
 	ts->ic_state = NVT_IC_RESUME_IN;
 
 	// please make sure display reset(RESX) sequence and mipi dsi cmds sent before this
-#if NVT_TOUCH_SUPPORT_HW_RST
-	gpio_set_value(ts->reset_gpio, 1);
-#endif
+	if (ts->reset_gpiod)
+		gpiod_set_value_cansleep(ts->reset_gpiod, 0); /* TP_RESX high */
 	ret = nvt_update_firmware(ts->fw_name);
 	if (ret)
 		NVT_ERR("download firmware failed\n");
@@ -1833,6 +1851,9 @@ static int panel_prepared(struct drm_panel_follower *follower)
 {
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
 
+	if (nvt_shutting_down)
+		return 0;
+
 	ts->panel_on = true;
 
 	NVT_LOG("panel prepared\n");
@@ -1851,6 +1872,10 @@ static int panel_unpreparing(struct drm_panel_follower *follower)
 {
 	struct nvt_ts_data *ts = container_of(follower, struct nvt_ts_data, panel_follower);
 
+	/* remove/shutdown already tore the driver state down */
+	if (nvt_shutting_down)
+		return 0;
+
 	ts->panel_on = false;
 
 	NVT_LOG("panel unpreparing\n");
@@ -1868,6 +1893,7 @@ static struct drm_panel_follower_funcs nt36xxx_panel_follower_funcs = {
 static const struct spi_device_id nvt_ts_id[] = {
 	{ "NVT-ts-spi", 0 },
 	{ "NVT-ts-spi-nt36532", 0 },
+	{ "NVT-ts-spi-nt36675", 0 },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, nvt_ts_id);
@@ -1880,6 +1906,15 @@ static const struct nvt_ts_desc nt36523_desc = {
 	.auto_copy = CHECK_SPI_DMA_TX_INFO,
 	.input_calc_method = NVT_INPUT_CALC_NT36523,
 };
+/* TDDI (Xiaomi apollo), downstream nt36xxx_hostdl_spi: hw_crc=2, no auto copy */
+static const struct nvt_ts_desc nt36675_desc = {
+	.mmap = &NT36675_memory_map,
+	.hw_crc = HWCRC_LEN_3Bytes,
+	.auto_copy = AUTOCOPY_NOSUPPORT,
+	.input_calc_method = NVT_INPUT_CALC_NT36523,
+	.bld_crc_en_addr = 0x3F30E,
+};
+
 static const struct nvt_ts_desc nt36532_desc = {
 	.mmap = &NT36532_cascade_memory_map,
 	.hw_crc = HWCRC_LEN_3Bytes,
@@ -1890,6 +1925,7 @@ static const struct nvt_ts_desc nt36532_desc = {
 static struct of_device_id nvt_match_table[] = {
 	{ .compatible = "novatek,NVT-ts-spi", .data = &nt36523_desc },
 	{ .compatible = "novatek,NVT-ts-spi-nt36532", .data = &nt36532_desc },
+	{ .compatible = "novatek,NVT-ts-spi-nt36675", .data = &nt36675_desc },
 	{ },
 };
 

@@ -123,6 +123,8 @@ struct nvt_ts_desc {
 	uint8_t hw_crc;
 	uint8_t auto_copy;
 	enum nvt_input_calc_method input_calc_method;
+	/* bootloader CRC enable register, 0 if the chip has none */
+	uint32_t bld_crc_en_addr;
 };
 
 struct nvt_ts_data {
