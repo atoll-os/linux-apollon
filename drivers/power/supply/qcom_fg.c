@@ -888,8 +888,9 @@ static int qcom_fg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_STATUS:
 		/* Get status from charger if available */
 		if (chip->chg_psy &&
-			chip->status != POWER_SUPPLY_STATUS_UNKNOWN) {
-			val->intval = chip->status;
+		    !power_supply_get_property(chip->chg_psy,
+					       POWER_SUPPLY_PROP_STATUS, val) &&
+		    val->intval != POWER_SUPPLY_STATUS_UNKNOWN) {
 			break;
 		} else {
 			/*
@@ -911,9 +912,10 @@ static int qcom_fg_get_property(struct power_supply *psy,
 				val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
 				break;
 			}
-			if (temp < 0)
+			/* get_current() is positive while charging */
+			if (temp > 0)
 				val->intval = POWER_SUPPLY_STATUS_CHARGING;
-			else if (temp > 0)
+			else if (temp < 0)
 				val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
 			else
 				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
@@ -1114,10 +1116,7 @@ static int qcom_fg_notifier_call(struct notifier_block *nb,
 	if (psy == chip->chg_psy) {
 		ret = power_supply_get_property(psy,
 				POWER_SUPPLY_PROP_STATUS, &propval);
-		if (ret)
-			chip->status = POWER_SUPPLY_STATUS_UNKNOWN;
-
-		chip->status = propval.intval;
+		chip->status = ret ? POWER_SUPPLY_STATUS_UNKNOWN : propval.intval;
 
 		power_supply_changed(chip->batt_psy);
 
@@ -1155,6 +1154,18 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	chip->dev = &pdev->dev;
+
+	/* Optional: Get charger power supply for status checking */
+	chip->chg_psy = devm_power_supply_get_by_reference(chip->dev,
+							   "power-supplies");
+	if (!chip->chg_psy)
+		return dev_err_probe(chip->dev, -EPROBE_DEFER,
+				     "waiting for the charger\n");
+	if (IS_ERR(chip->chg_psy)) {
+		ret = PTR_ERR(chip->chg_psy);
+		dev_warn(chip->dev, "Failed to get charger supply: %d\n", ret);
+		chip->chg_psy = NULL;
+	}
 	chip->ops = of_device_get_match_data(&pdev->dev);
 
 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
@@ -1307,14 +1318,6 @@ static int qcom_fg_probe(struct platform_device *pdev)
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Failed to request soc-delta IRQ: %d\n", ret);
 		return ret;
-	}
-
-	/* Optional: Get charger power supply for status checking */
-	chip->chg_psy = power_supply_get_by_name("power-supplies");
-	if (IS_ERR(chip->chg_psy)) {
-		ret = PTR_ERR(chip->chg_psy);
-		dev_warn(chip->dev, "Failed to get charger supply: %d\n", ret);
-		chip->chg_psy = NULL;
 	}
 
 	if (chip->chg_psy) {

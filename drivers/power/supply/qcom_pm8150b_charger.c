@@ -304,6 +304,7 @@ struct smb5_register {
  * @limited:		Charging is off because of the limit
  * @pump:		A charge pump charges the battery, so this charger's own
  *			charging is off; set and cleared through charge_pump
+ * @icl_status:		The status last announced on an input limit change
  */
 struct smb5_chip {
 	struct device *dev;
@@ -328,6 +329,7 @@ struct smb5_chip {
 	int start_threshold;
 	bool limited;
 	bool pump;
+	int icl_status;
 };
 
 static enum power_supply_property smb5_properties[] = {
@@ -749,6 +751,7 @@ static int smb5_get_property(struct power_supply *psy,
 			     union power_supply_propval *val)
 {
 	struct smb5_chip *chip = power_supply_get_drvdata(psy);
+	int rc;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_MANUFACTURER:
@@ -760,8 +763,12 @@ static int smb5_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		return smb5_get_current_limit(chip, &val->intval);
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		return smb5_get_iio_chan(chip, chip->usb_in_i_chan,
-					 &val->intval);
+		rc = smb5_get_iio_chan(chip, chip->usb_in_i_chan,
+				       &val->intval);
+		/* The sense voltage is 0.2 V per amp */
+		if (rc >= 0)
+			val->intval *= 5;
+		return rc;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		return smb5_get_iio_chan(chip, chip->usb_in_v_chan,
 					 &val->intval);
@@ -912,6 +919,15 @@ static irqreturn_t smb5_handle_usb_plugin(int irq, void *data)
 static irqreturn_t smb5_handle_usb_icl_change(int irq, void *data)
 {
 	struct smb5_chip *chip = data;
+	int status = POWER_SUPPLY_STATUS_UNKNOWN;
+
+	/*
+	 * The input limit is measured again every 3 s, each time in a burst of
+	 * steps: tell user space only when the charging status changed
+	 */
+	if (!smb5_get_prop_status(chip, &status) && status == chip->icl_status)
+		return IRQ_HANDLED;
+	chip->icl_status = status;
 
 	power_supply_changed(chip->chg_psy);
 
