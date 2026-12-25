@@ -429,6 +429,26 @@ void mhi_create_devices(struct mhi_controller *mhi_cntrl)
 	}
 }
 
+/**
+ * mhi_resume_events - Process the events left while wake_on_event was set
+ * @mhi_cntrl: MHI controller, with wake_on_event cleared
+ */
+void mhi_resume_events(struct mhi_controller *mhi_cntrl)
+{
+	struct mhi_event *mhi_event = mhi_cntrl->mhi_event;
+	int i;
+
+	/* a state change (a crash, say) the interrupt vector left */
+	wake_up_all(&mhi_cntrl->state_event);
+	mhi_intvec_threaded_handler(mhi_cntrl->irq[0], mhi_cntrl);
+	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++) {
+		if (mhi_event->offload_ev)
+			continue;
+		mhi_irq_handler(mhi_cntrl->irq[mhi_event->irq], mhi_event);
+	}
+}
+EXPORT_SYMBOL_GPL(mhi_resume_events);
+
 irqreturn_t mhi_irq_handler(int irq_number, void *dev)
 {
 	struct mhi_event *mhi_event = dev;
@@ -463,6 +483,16 @@ irqreturn_t mhi_irq_handler(int irq_number, void *dev)
 	/* Only proceed if event ring has pending events */
 	if (ev_ring->rp == dev_rp)
 		return IRQ_HANDLED;
+
+	/*
+	 * A device kept in M0 across system sleep: its data wakes the system.
+	 * Processing the events rings the device's doorbells, which may not be
+	 * reachable until the controller resumes: mhi_resume_events() then.
+	 */
+	if (READ_ONCE(mhi_cntrl->wake_on_event)) {
+		pm_wakeup_dev_event(&mhi_cntrl->mhi_dev->dev, 0, true);
+		return IRQ_HANDLED;
+	}
 
 	/* For client managed event ring, notify pending data */
 	if (mhi_event->cl_manage) {
@@ -538,6 +568,12 @@ exit_intvec:
 irqreturn_t mhi_intvec_handler(int irq_number, void *dev)
 {
 	struct mhi_controller *mhi_cntrl = dev;
+
+	/* Kept in M0 across system sleep: reading the state is MMIO, later */
+	if (READ_ONCE(mhi_cntrl->wake_on_event)) {
+		pm_wakeup_dev_event(&mhi_cntrl->mhi_dev->dev, 0, true);
+		return IRQ_HANDLED;
+	}
 
 	/* Wake up events waiting for state change */
 	wake_up_all(&mhi_cntrl->state_event);

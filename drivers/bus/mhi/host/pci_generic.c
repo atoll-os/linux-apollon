@@ -15,6 +15,7 @@
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
+#include <linux/suspend.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
 
@@ -1189,6 +1190,7 @@ MODULE_DEVICE_TABLE(pci, mhi_pci_id_table);
 enum mhi_pci_device_status {
 	MHI_PCI_DEV_STARTED,
 	MHI_PCI_DEV_SUSPENDED,
+	MHI_PCI_DEV_KEPT_ON,
 };
 
 struct mhi_pci_device {
@@ -1198,6 +1200,7 @@ struct mhi_pci_device {
 	struct timer_list health_check_timer;
 	unsigned long status;
 	bool reset_on_remove;
+	bool no_m3;
 };
 
 static int mhi_pci_read_reg(struct mhi_controller *mhi_cntrl,
@@ -1514,6 +1517,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	if (!pdev->is_virtfn)
 		mhi_pdev->reset_on_remove = info->reset_on_remove;
+	mhi_pdev->no_m3 = info->no_m3;
 
 	if (info->edl_trigger)
 		mhi_cntrl->edl_trigger = mhi_pci_generic_edl_trigger;
@@ -1807,15 +1811,52 @@ err_recovery:
 	return 0;
 }
 
+/*
+ * A device without M3 (no_m3) loses its state across M3 or D3, so for
+ * suspend-to-idle keep it in M0 and D0, with the link up, and let its data
+ * wake the system: an incoming call or message on a phone's modem.
+ */
+static bool mhi_pci_keep_on(struct mhi_pci_device *mhi_pdev)
+{
+	return mhi_pdev->no_m3 && pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	       test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) &&
+	       mhi_pdev->mhi_cntrl.ee == MHI_EE_AMSS;
+}
+
 static int  __maybe_unused mhi_pci_suspend(struct device *dev)
 {
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+
 	pm_runtime_disable(dev);
+	if (mhi_pci_keep_on(mhi_pdev)) {
+		if (!pdev->is_virtfn)
+			timer_delete_sync(&mhi_pdev->health_check_timer);
+		cancel_work_sync(&mhi_pdev->recovery_work);
+		WRITE_ONCE(mhi_pdev->mhi_cntrl.wake_on_event, true);
+		/* saved state tells the PCI core to leave the power state alone */
+		pci_save_state(pdev);
+		set_bit(MHI_PCI_DEV_KEPT_ON, &mhi_pdev->status);
+		return 0;
+	}
 	return mhi_pci_runtime_suspend(dev);
 }
 
 static int __maybe_unused mhi_pci_resume(struct device *dev)
 {
+	struct pci_dev *pdev = to_pci_dev(dev);
+	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
 	int ret;
+
+	if (test_and_clear_bit(MHI_PCI_DEV_KEPT_ON, &mhi_pdev->status)) {
+		WRITE_ONCE(mhi_pdev->mhi_cntrl.wake_on_event, false);
+		mhi_resume_events(&mhi_pdev->mhi_cntrl);
+		if (!pdev->is_virtfn)
+			mod_timer(&mhi_pdev->health_check_timer,
+				  jiffies + HEALTH_CHECK_PERIOD);
+		pm_runtime_enable(dev);
+		return 0;
+	}
 
 	/* Depending the platform, device may have lost power (d3cold), we need
 	 * to resume it now to check its state and recover when necessary.

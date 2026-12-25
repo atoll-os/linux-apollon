@@ -375,6 +375,8 @@ struct mhi_controller_config {
  * @bounce_buf: Use of bounce buffer
  * @fbc_download: MHI host needs to do complete image transfer (optional)
  * @wake_set: Device wakeup set flag
+ * @wake_on_event: Report each event as a system wakeup (the controller kept
+ *                 the device in M0 across system sleep)
  * @irq_flags: irq flags passed to request_irq (optional)
  * @mru: the default MRU for the MHI device
  *
@@ -460,6 +462,7 @@ struct mhi_controller {
 	bool bounce_buf;
 	bool fbc_download;
 	bool wake_set;
+	bool wake_on_event;
 	unsigned long irq_flags;
 	u32 mru;
 };
@@ -795,5 +798,11 @@ bool mhi_queue_is_full(struct mhi_device *mhi_dev, enum dma_data_direction dir);
  * Return: 0 if the read succeeds, a negative error code otherwise
  */
 int mhi_get_channel_doorbell_offset(struct mhi_controller *mhi_cntrl, u32 *chdb_offset);
+
+/**
+ * mhi_resume_events - Process the events left while wake_on_event was set
+ * @mhi_cntrl: MHI controller, with wake_on_event cleared
+ */
+void mhi_resume_events(struct mhi_controller *mhi_cntrl);
 
 #endif /* _MHI_H_ */
