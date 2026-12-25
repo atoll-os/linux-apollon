@@ -1,46 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * First starts of a mainline kernel on the Mi 10T Pro (apollon): processor, memory, the bootloader's picture,
- * buttons and USB as a gadget. What can store, charge or transmit stays off, so such a start changes nothing on
- * the phone. Parts get switched on one by one.
- *
- * Display, GPU, cameras and the coprocessors stay on here, although their modules are not in the image: once every
- * consumer of the interconnect is either there or disabled, the kernel drops the bandwidth the bootloader asked
- * for (sync_state), and with so few consumers left the processors hang within seconds.
+ * Tests of the Mi 10T Pro's kernel with a system from memory: its storage is not even readable, so such a start
+ * changes nothing on the phone.
  */
-#include "sm8250-xiaomi-apollo.dts"
+#include "sm8250-xiaomi-apollon.dts"
 
-/ {
-	model = "Xiaomi Mi 10T Pro (probe)";
+/ { model = "Xiaomi Mi 10T Pro (probe)"; };
 
-	fingerprint_fpc { status = "disabled"; };
-	qseecom { status = "disabled"; };
-
-	/* The layout of LineageOS's kernel, so that it shows our whole log after the restart. */
-	reserved-memory {
-		ramoops@b0000000 {
-			/delete-property/ record-size;
-			/delete-property/ ecc-size;
-			console-size = <0x200000>;
-			pmsg-size = <0x200000>;
-		};
-	};
-};
-
-/* storage: not even readable */
 &ufs_mem_hc { status = "disabled"; };
 &ufs_mem_phy { status = "disabled"; };
-
-/* charging stays as the bootloader left it */
-&pm8150b_charger { status = "disabled"; };
-/* the gauge only reads; without the charger it has no word on "charging" */
-&pm8150b_fg { /delete-property/ power-supplies; };
-&pm8150b_typec { status = "disabled"; };
-&pm8150b_vbus { status = "disabled"; };
-&i2c15 { status = "disabled"; };
-
-/* modem */
-&sdx55m_pon { status = "disabled"; };
-&pcie2 { status = "disabled"; };
-&pcie2_phy { status = "disabled"; };
-
