@@ -44,6 +44,9 @@
 #define CAMSS_RES_MAX 17
 #define CAMSS_INIT_BUF_COUNT 2
 
+/* Widest and tallest frame the raw path takes; the image is just lines of bytes */
+#define CAMSS_FRAME_MAX_SIZE 16383
+
 struct camss_subdev_resources {
 	struct regulator_bulk_data regulators[CAMSS_RES_MAX];
 	char *clock[CAMSS_RES_MAX];

@@ -834,8 +834,8 @@ static void csid_try_format(struct csid_device *csid,
 		if (i >= csid->res->formats->nformats)
 			fmt->code = MEDIA_BUS_FMT_UYVY8_1X16;
 
-		fmt->width = clamp_t(u32, fmt->width, 1, 8191);
-		fmt->height = clamp_t(u32, fmt->height, 1, 8191);
+		fmt->width = clamp_t(u32, fmt->width, 1, CAMSS_FRAME_MAX_SIZE);
+		fmt->height = clamp_t(u32, fmt->height, 1, CAMSS_FRAME_MAX_SIZE);
 
 		fmt->field = V4L2_FIELD_NONE;
 		fmt->colorspace = V4L2_COLORSPACE_SRGB;
@@ -864,8 +864,8 @@ static void csid_try_format(struct csid_device *csid,
 			if (i >= csid->res->formats->nformats)
 				fmt->code = MEDIA_BUS_FMT_UYVY8_1X16;
 
-			fmt->width = clamp_t(u32, fmt->width, 1, 8191);
-			fmt->height = clamp_t(u32, fmt->height, 1, 8191);
+			fmt->width = clamp_t(u32, fmt->width, 1, CAMSS_FRAME_MAX_SIZE);
+			fmt->height = clamp_t(u32, fmt->height, 1, CAMSS_FRAME_MAX_SIZE);
 
 			fmt->field = V4L2_FIELD_NONE;
 		}
