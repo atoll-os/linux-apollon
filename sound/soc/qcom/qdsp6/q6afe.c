@@ -39,6 +39,12 @@
 #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
 #define AFE_MODULE_AUDIO_DEV_INTERFACE	0x0001020C
 #define AFE_MODULE_TDM			0x0001028A
+#define AFE_MODULE_GROUP_DEVICE		0x00010254
+#define AFE_PARAM_ID_GROUP_DEVICE_ENABLE	0x00010256
+#define AFE_PARAM_ID_GROUP_DEVICE_TDM_CONFIG	0x0001029E
+#define AFE_API_VERSION_GROUP_DEVICE_TDM_CONFIG	0x1
+/* a group's id is its interface's first port's plus this */
+#define AFE_GROUP_DEVICE_ID_OFFSET	0x100
 
 #define AFE_PARAM_ID_CDC_SLIMBUS_SLAVE_CFG 0x00010235
 #define AFE_PARAM_ID_USB_AUDIO_DEV_PARAMS    0x000102A5
@@ -511,6 +517,24 @@ struct afe_param_id_i2s_cfg {
 	u32	sample_rate;
 	u16	data_format;
 	u16	reserved;
+} __packed;
+
+struct afe_param_id_group_device_tdm_cfg {
+	u32	group_device_cfg_minor_version;
+	u16	group_id;
+	u16	reserved;
+	u16	port_id[Q6AFE_TDM_GROUP_PORTS];
+	u32	num_channels;
+	u32	sample_rate;
+	u32	bit_width;
+	u16	nslots_per_frame;
+	u16	slot_width;
+	u32	slot_mask;
+} __packed;
+
+struct afe_group_device_enable {
+	u16	group_id;
+	u16	enable;
 } __packed;
 
 struct afe_param_id_tdm_cfg {
@@ -1811,6 +1835,80 @@ void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
 		dma_cfg->active_channels_mask = (1 << cfg->num_channels) - 1;
 }
 EXPORT_SYMBOL_GPL(q6afe_cdc_dma_port_prepare);
+
+/**
+ * q6afe_tdm_group_start() - Make the ports of one TDM interface run together
+ *
+ * The DSP keeps two ports of one interface in step only as a group, which
+ * has to be set up before the first of them starts.
+ *
+ * @port: Instance of one of the ports
+ * @base: port index of the interface's first port of the same direction
+ * @ports: port indices of the group's members
+ * @num_ports: how many there are, at most Q6AFE_TDM_GROUP_PORTS
+ * @cfg: TDM configuration, the members share its rate and slots
+ *
+ * Return: zero or a negative error
+ */
+int q6afe_tdm_group_start(struct q6afe_port *port, int base, const int *ports,
+			  int num_ports, const struct q6afe_tdm_cfg *cfg)
+{
+	struct afe_param_id_group_device_tdm_cfg group = {
+		.group_device_cfg_minor_version =
+			AFE_API_VERSION_GROUP_DEVICE_TDM_CONFIG,
+		.num_channels = cfg->nslots_per_frame,
+		.sample_rate = cfg->sample_rate,
+		.bit_width = cfg->slot_width,
+		.nslots_per_frame = cfg->nslots_per_frame,
+		.slot_width = cfg->slot_width,
+		.slot_mask = GENMASK(cfg->nslots_per_frame - 1, 0),
+	};
+	struct afe_group_device_enable enable = { .enable = 1 };
+	int i, ret;
+
+	if (num_ports > Q6AFE_TDM_GROUP_PORTS || !cfg->nslots_per_frame)
+		return -EINVAL;
+
+	group.group_id = q6afe_get_port_id(base) + AFE_GROUP_DEVICE_ID_OFFSET;
+	for (i = 0; i < num_ports; i++)
+		group.port_id[i] = q6afe_get_port_id(ports[i]);
+
+	ret = q6afe_set_param(port->afe, NULL, &group,
+			      AFE_PARAM_ID_GROUP_DEVICE_TDM_CONFIG,
+			      AFE_MODULE_GROUP_DEVICE, sizeof(group),
+			      AFE_CLK_TOKEN);
+	if (ret)
+		return ret;
+
+	enable.group_id = group.group_id;
+	return q6afe_set_param(port->afe, NULL, &enable,
+			       AFE_PARAM_ID_GROUP_DEVICE_ENABLE,
+			       AFE_MODULE_GROUP_DEVICE, sizeof(enable),
+			       AFE_CLK_TOKEN);
+}
+EXPORT_SYMBOL_GPL(q6afe_tdm_group_start);
+
+/**
+ * q6afe_tdm_group_stop() - Undo q6afe_tdm_group_start(), with all ports stopped
+ *
+ * @port: Instance of one of the ports
+ * @base: port index of the interface's first port of the same direction
+ *
+ * Return: zero or a negative error
+ */
+int q6afe_tdm_group_stop(struct q6afe_port *port, int base)
+{
+	struct afe_group_device_enable enable = {
+		.group_id = q6afe_get_port_id(base) + AFE_GROUP_DEVICE_ID_OFFSET,
+	};
+
+	return q6afe_set_param(port->afe, NULL, &enable,
+			       AFE_PARAM_ID_GROUP_DEVICE_ENABLE,
+			       AFE_MODULE_GROUP_DEVICE, sizeof(enable),
+			       AFE_CLK_TOKEN);
+}
+EXPORT_SYMBOL_GPL(q6afe_tdm_group_stop);
+
 /**
  * q6afe_port_start() - Start a afe port
  *
