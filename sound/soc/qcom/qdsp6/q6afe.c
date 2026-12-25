@@ -29,6 +29,12 @@
 #define AFE_PORT_CMD_DEVICE_STOP	0x000100E6
 #define AFE_PORT_CMD_SET_PARAM_V2	0x000100EF
 #define AFE_SVC_CMD_SET_PARAM		0x000100f3
+/* pseudo ports (0x8001..0x8005): AFE ports with no hardware interface */
+#define AFE_PSEUDOPORT_CMD_START	0x000100cf
+#define AFE_PSEUDOPORT_CMD_STOP		0x000100d0
+/* events from vendor ultrasound modules in the AFE */
+#define AFE_MI_ULTRASOUND_EVENT		0x0FF10208
+#define AFE_ELLIPTIC_ULTRASOUND_EVENT	0x0FF10204
 #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
 #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
 #define AFE_MODULE_AUDIO_DEV_INTERFACE	0x0001020C
@@ -372,6 +378,7 @@
 #define AFE_CMD_RESP_AVAIL	0
 #define AFE_CMD_RESP_NONE	1
 #define AFE_CLK_TOKEN		1024
+#define AFE_US_TOKEN		1025
 
 struct q6afe {
 	struct apr_device *apr;
@@ -382,7 +389,16 @@ struct q6afe {
 	wait_queue_head_t wait;
 	struct list_head port_list;
 	spinlock_t port_list_lock;
+	/* ultrasound event listener (q6afe_us_register) */
+	spinlock_t us_lock;
+	q6afe_us_event_cb us_cb;
+	void *us_priv;
 };
+
+struct afe_pseudoport_cmd {
+	u16 port_id;
+	u16 timing;	/* start: 1 = AV timer; stop: reserved */
+} __packed;
 
 struct afe_port_cmd_device_start {
 	u16 port_id;
@@ -984,6 +1000,13 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		case AFE_PORT_CMD_DEVICE_STOP:
 		case AFE_PORT_CMD_DEVICE_START:
 		case AFE_SVC_CMD_SET_PARAM:
+		case AFE_PSEUDOPORT_CMD_START:
+		case AFE_PSEUDOPORT_CMD_STOP:
+			if (hdr->token == AFE_US_TOKEN) {
+				afe->result = *res;
+				wake_up(&afe->wait);
+				break;
+			}
 			port = q6afe_find_port(afe, hdr->token);
 			if (port) {
 				port->result = *res;
@@ -1004,6 +1027,17 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 		afe->result.opcode = hdr->opcode;
 		afe->result.status = res->status;
 		wake_up(&afe->wait);
+		break;
+	case AFE_MI_ULTRASOUND_EVENT:
+	case AFE_ELLIPTIC_ULTRASOUND_EVENT: {
+		unsigned long flags;
+
+		spin_lock_irqsave(&afe->us_lock, flags);
+		if (afe->us_cb)
+			afe->us_cb(afe->us_priv, hdr->opcode, data->payload,
+				   data->payload_size);
+		spin_unlock_irqrestore(&afe->us_lock, flags);
+	}
 		break;
 	default:
 		break;
@@ -1169,6 +1203,124 @@ static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
 
 	return ret;
 }
+
+/**
+ * q6afe_us_register() - receive the events of a vendor ultrasound module
+ *
+ * @dev: the q6afe device
+ * @cb: called in atomic context with the event's opcode and payload
+ *      (u32 module id, u32 param id, u32 size, data...); NULL to stop
+ * @priv: passed to @cb
+ *
+ * Return: 0 on success, -EBUSY if another listener is registered
+ */
+int q6afe_us_register(struct device *dev, q6afe_us_event_cb cb, void *priv)
+{
+	struct q6afe *afe = dev_get_drvdata(dev);
+	unsigned long flags;
+	int ret = 0;
+
+	spin_lock_irqsave(&afe->us_lock, flags);
+	if (cb && afe->us_cb) {
+		ret = -EBUSY;
+	} else {
+		afe->us_cb = cb;
+		afe->us_priv = priv;
+	}
+	spin_unlock_irqrestore(&afe->us_lock, flags);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6afe_us_register);
+
+/**
+ * q6afe_pseudo_port() - start or stop an AFE pseudo port
+ *
+ * @dev: the q6afe device
+ * @port_id: AFE port id, 0x8001..0x8005
+ * @start: true to start (AV timer timing), false to stop
+ *
+ * Return: 0 on success, negative error otherwise
+ */
+int q6afe_pseudo_port(struct device *dev, u16 port_id, bool start)
+{
+	struct q6afe *afe = dev_get_drvdata(dev);
+	struct afe_pseudoport_cmd *cmd;
+	struct apr_pkt *pkt;
+	int pkt_size = APR_HDR_SIZE + sizeof(*cmd);
+	u32 opcode = start ? AFE_PSEUDOPORT_CMD_START : AFE_PSEUDOPORT_CMD_STOP;
+
+	if (port_id < 0x8001 || port_id > 0x8005)
+		return -EINVAL;
+
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	cmd = p + APR_HDR_SIZE;
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE),
+					   APR_PKT_VER);
+	pkt->hdr.pkt_size = pkt_size;
+	pkt->hdr.token = AFE_US_TOKEN;
+	pkt->hdr.opcode = opcode;
+	cmd->port_id = port_id;
+	cmd->timing = start ? 1 : 0;
+
+	return afe_apr_send_pkt(afe, pkt, NULL, opcode);
+}
+EXPORT_SYMBOL_GPL(q6afe_pseudo_port);
+
+/**
+ * q6afe_us_set_param() - set a parameter of a module on an AFE port
+ *
+ * @dev: the q6afe device
+ * @port_id: AFE port id (not the DAI id), e.g. 0xB039 for TX_CODEC_DMA_TX_4
+ * @module_id: module id
+ * @param_id: parameter id
+ * @data: parameter data
+ * @size: size of @data in bytes
+ *
+ * For vendor modules (ultrasound) that no ALSA DAI drives. The port need
+ * not be open.
+ *
+ * Return: 0 on success, negative error otherwise
+ */
+int q6afe_us_set_param(struct device *dev, u16 port_id, u32 module_id,
+		       u32 param_id, const void *data, u16 size)
+{
+	struct q6afe *afe = dev_get_drvdata(dev);
+	struct afe_port_cmd_set_param_v2 *param;
+	struct afe_port_param_data_v2 *pdata;
+	struct apr_pkt *pkt;
+	int pkt_size = APR_HDR_SIZE + sizeof(*param) + sizeof(*pdata) + size;
+
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	param = p + APR_HDR_SIZE;
+	pdata = p + APR_HDR_SIZE + sizeof(*param);
+	memcpy(p + APR_HDR_SIZE + sizeof(*param) + sizeof(*pdata), data, size);
+
+	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+					   APR_HDR_LEN(APR_HDR_SIZE),
+					   APR_PKT_VER);
+	pkt->hdr.pkt_size = pkt_size;
+	pkt->hdr.token = AFE_US_TOKEN;
+	pkt->hdr.opcode = AFE_PORT_CMD_SET_PARAM_V2;
+
+	param->port_id = port_id;
+	param->payload_size = sizeof(*pdata) + size;
+	pdata->module_id = module_id;
+	pdata->param_id = param_id;
+	pdata->param_size = size;
+
+	return afe_apr_send_pkt(afe, pkt, NULL, AFE_PORT_CMD_SET_PARAM_V2);
+}
+EXPORT_SYMBOL_GPL(q6afe_us_set_param);
 
 static int q6afe_port_set_lpass_clock(struct q6afe_port *port,
 				 struct afe_clk_cfg *cfg)
@@ -1920,6 +2072,7 @@ static int q6afe_probe(struct apr_device *adev)
 	afe->dev = dev;
 	INIT_LIST_HEAD(&afe->port_list);
 	spin_lock_init(&afe->port_list_lock);
+	spin_lock_init(&afe->us_lock);
 
 	dev_set_drvdata(dev, afe);
 

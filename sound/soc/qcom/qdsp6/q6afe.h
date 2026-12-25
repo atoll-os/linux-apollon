@@ -272,4 +272,12 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 			     const char *client_name, uint32_t *client_handle);
 int q6afe_unvote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 			       uint32_t client_handle);
+
+/* vendor ultrasound modules (Xiaomi MIUS, Elliptic Labs) */
+typedef void (*q6afe_us_event_cb)(void *priv, u32 opcode, const void *payload,
+				  size_t size);
+int q6afe_us_register(struct device *dev, q6afe_us_event_cb cb, void *priv);
+int q6afe_pseudo_port(struct device *dev, u16 port_id, bool start);
+int q6afe_us_set_param(struct device *dev, u16 port_id, u32 module_id,
+		       u32 param_id, const void *data, u16 size);
 #endif /* __Q6AFE_H__ */
