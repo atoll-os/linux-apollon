@@ -2282,6 +2282,53 @@ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
 
+/**
+ * qcom_scm_qseecom_raw_call() - Make a QSEECOM SCM call for a client driver.
+ * @owner:   SMC owner (QSEE OS, TZ apps or SIP).
+ * @svc:     SMC service.
+ * @cmd:     SMC command.
+ * @arginfo: Argument types, as QCOM_SCM_ARGS() builds them.
+ * @args:    The arguments; physical addresses for buffer arguments.
+ * @nargs:   Number of arguments, at most MAX_QCOM_SCM_ARGS.
+ * @res:     The three result registers: result, response type and data.
+ *
+ * For a driver that implements the QSEECOM protocol itself (app loading,
+ * listeners, incomplete and blocked results), under the same lock as the
+ * calls above, so no two QSEECOM calls run at once. Unlike them, an
+ * incomplete or blocked result is the caller's to handle, not a warning.
+ *
+ * Return: Zero when the call reached the secure world, else an error.
+ */
+int qcom_scm_qseecom_raw_call(u32 owner, u32 svc, u32 cmd, u32 arginfo,
+			      const u64 *args, unsigned int nargs, u64 res[3])
+{
+	struct qcom_scm_qseecom_resp r = {};
+	struct qcom_scm_desc desc = {};
+	unsigned int i;
+	int status;
+
+	if (nargs > MAX_QCOM_SCM_ARGS)
+		return -EINVAL;
+
+	desc.owner = owner;
+	desc.svc = svc;
+	desc.cmd = cmd;
+	desc.arginfo = arginfo;
+	for (i = 0; i < nargs; i++)
+		desc.args[i] = args[i];
+
+	mutex_lock(&qcom_scm_qseecom_call_lock);
+	status = __qcom_scm_qseecom_call(&desc, &r);
+	mutex_unlock(&qcom_scm_qseecom_call_lock);
+
+	res[0] = r.result;
+	res[1] = r.resp_type;
+	res[2] = r.data;
+
+	return status;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_raw_call);
+
 /*
  * We do not yet support re-entrant calls via the qseecom interface. To prevent
  + any potential issues with this, only allow validated machines for now.
