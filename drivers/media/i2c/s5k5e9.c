@@ -23,8 +23,9 @@
 #include <media/v4l2-fwnode.h>
 
 #define S5K5E9_MCLK_FREQ		(19200 * HZ_PER_KHZ)
+/* The array's own clock, not the link's: MCLK / 3 * 89 / 3 */
+#define S5K5E9_PIXEL_RATE		(19200ULL * HZ_PER_KHZ / 3 * 89 / 3)
 #define S5K5E9_DATA_LANES		2
-#define S5K5E9_BITS_PER_SAMPLE		10
 
 /* Register map follows MIPI CCS, as on the other Samsung parts. */
 #define S5K5E9_REG_CHIP_ID		CCI_REG16(0x0000)
@@ -238,12 +239,6 @@ static const struct s5k5e9_mode s5k5e9_supported_modes[] = {
 	},
 };
 
-static u64 s5k5e9_pixel_rate(const struct s5k5e9_mode *mode)
-{
-	return div_u64(s5k5e9_link_freq_menu[mode->link_freq_idx] * 2 *
-		       S5K5E9_DATA_LANES, S5K5E9_BITS_PER_SAMPLE);
-}
-
 static int s5k5e9_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct s5k5e9 *s5k5e9 = container_of(ctrl->handler, struct s5k5e9,
@@ -307,7 +302,6 @@ static int s5k5e9_init_controls(struct s5k5e9 *s5k5e9)
 	struct v4l2_ctrl_handler *ctrl_hdlr = &s5k5e9->ctrl_handler;
 	struct v4l2_fwnode_device_properties props;
 	s64 exposure_max, hblank, vblank;
-	u64 pixel_rate;
 	int ret;
 
 	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 12);
@@ -322,10 +316,10 @@ static int s5k5e9_init_controls(struct s5k5e9 *s5k5e9)
 	if (s5k5e9->link_freq)
 		s5k5e9->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	pixel_rate = s5k5e9_pixel_rate(mode);
 	s5k5e9->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &s5k5e9_ctrl_ops,
 					       V4L2_CID_PIXEL_RATE, 0,
-					       pixel_rate, 1, pixel_rate);
+					       S5K5E9_PIXEL_RATE, 1,
+					       S5K5E9_PIXEL_RATE);
 	if (s5k5e9->pixel_rate)
 		s5k5e9->pixel_rate->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
@@ -493,7 +487,6 @@ static int s5k5e9_set_pad_format(struct v4l2_subdev *sd,
 	s5k5e9->mode = mode;
 
 	__v4l2_ctrl_s_ctrl(s5k5e9->link_freq, mode->link_freq_idx);
-	__v4l2_ctrl_s_ctrl_int64(s5k5e9->pixel_rate, s5k5e9_pixel_rate(mode));
 
 	hblank = mode->hts - mode->width;
 	__v4l2_ctrl_modify_range(s5k5e9->hblank, hblank, hblank, 1, hblank);

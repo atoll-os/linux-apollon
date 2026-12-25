@@ -23,8 +23,12 @@
 #include <media/v4l2-fwnode.h>
 
 #define S5K3T2_MCLK_FREQ		(19200 * HZ_PER_KHZ)
+/*
+ * The array runs on a clock of its own, the same in every mode, not on the
+ * link's: MCLK / 3 * 185, four pixels at a time, / 7
+ */
+#define S5K3T2_PIXEL_RATE		(19200ULL * HZ_PER_KHZ / 3 * 185 * 4 / 7)
 #define S5K3T2_DATA_LANES		4
-#define S5K3T2_BITS_PER_SAMPLE		10
 
 /* Register map follows MIPI CCS, as on the other Samsung parts. */
 #define S5K3T2_REG_CHIP_ID		CCI_REG16(0x0000)
@@ -666,12 +670,6 @@ static const struct s5k3t2_mode s5k3t2_supported_modes[] = {
 	},
 };
 
-static u64 s5k3t2_pixel_rate(const struct s5k3t2_mode *mode)
-{
-	return div_u64(s5k3t2_link_freq_menu[mode->link_freq_idx] * 2 *
-		       S5K3T2_DATA_LANES, S5K3T2_BITS_PER_SAMPLE);
-}
-
 static int s5k3t2_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct s5k3t2 *s5k3t2 = container_of(ctrl->handler, struct s5k3t2,
@@ -735,7 +733,6 @@ static int s5k3t2_init_controls(struct s5k3t2 *s5k3t2)
 	struct v4l2_ctrl_handler *ctrl_hdlr = &s5k3t2->ctrl_handler;
 	struct v4l2_fwnode_device_properties props;
 	s64 exposure_max, hblank, vblank;
-	u64 pixel_rate;
 	int ret;
 
 	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 12);
@@ -750,10 +747,10 @@ static int s5k3t2_init_controls(struct s5k3t2 *s5k3t2)
 	if (s5k3t2->link_freq)
 		s5k3t2->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	pixel_rate = s5k3t2_pixel_rate(mode);
 	s5k3t2->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3t2_ctrl_ops,
 					       V4L2_CID_PIXEL_RATE, 0,
-					       pixel_rate, 1, pixel_rate);
+					       S5K3T2_PIXEL_RATE, 1,
+					       S5K3T2_PIXEL_RATE);
 	if (s5k3t2->pixel_rate)
 		s5k3t2->pixel_rate->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
@@ -929,7 +926,6 @@ static int s5k3t2_set_pad_format(struct v4l2_subdev *sd,
 	s5k3t2->mode = mode;
 
 	__v4l2_ctrl_s_ctrl(s5k3t2->link_freq, mode->link_freq_idx);
-	__v4l2_ctrl_s_ctrl_int64(s5k3t2->pixel_rate, s5k3t2_pixel_rate(mode));
 
 	hblank = mode->hts - mode->width;
 	__v4l2_ctrl_modify_range(s5k3t2->hblank, hblank, hblank, 1, hblank);
