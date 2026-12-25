@@ -85,6 +85,7 @@ struct venus_resources {
 	unsigned int vcodec_clks_num;
 	const char **vcodec_pmdomains;
 	unsigned int vcodec_pmdomains_num;
+	const char *opp_clk;	/* the clock of the OPP table, if not "core" */
 	const char **opp_pmdomain;
 	unsigned int opp_pmdomain_num;
 	unsigned int vcodec_num;

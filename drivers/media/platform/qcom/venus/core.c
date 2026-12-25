@@ -1038,6 +1038,7 @@ static const struct venus_resources sm8250_res = {
 	.vcodec_clks_num = 1,
 	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },
 	.vcodec_pmdomains_num = 2,
+	.opp_clk = "vcodec0_core",
 	.opp_pmdomain = (const char *[]) { "mx", "mmcx" },
 	.opp_pmdomain_num = 2,
 	.vcodec_num = 1,
