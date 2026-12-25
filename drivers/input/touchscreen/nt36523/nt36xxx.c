@@ -24,6 +24,7 @@
 #include <linux/gpio.h>
 #include <linux/proc_fs.h>
 #include <linux/input/mt.h>
+#include <linux/input/nt36675.h>
 #include <linux/debugfs.h>
 #include <linux/of_irq.h>
 
@@ -66,6 +67,13 @@ const uint16_t touch_key_array[TOUCH_KEY_NUM] = {
 #endif
 
 static uint8_t bTouchIsAwake = 0;
+
+static bool double_tap = true;
+module_param(double_tap, bool, 0644);
+MODULE_PARM_DESC(double_tap, "Watch for a double tap while the panel is off (NT36675; default on)");
+
+/* What the firmware's wakeup gesture mode reports, in the first byte's id */
+#define NVT_GESTURE_DOUBLE_TAP 15
 
 /*******************************************************
 Description:
@@ -897,6 +905,17 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 		goto XFER_ERROR;
 	}
 
+	/* Panel off, in wakeup gesture mode: gestures, not points */
+	if (!bTouchIsAwake) {
+		if (ts->db_wakeup && !ts->panel_on &&
+		    (point_data[1] >> 3) == NVT_GESTURE_DOUBLE_TAP) {
+			pm_wakeup_event(&ts->client->dev, 1000);
+			input_event(ts->input_dev, EV_MSC, MSC_GESTURE, 1);
+			input_sync(ts->input_dev);
+		}
+		goto XFER_ERROR;
+	}
+
 	/* ESD protect by FW handshake */
 	if (nvt_fw_recovery(point_data)) {
 #if NVT_TOUCH_ESD_PROTECT
@@ -1364,6 +1383,11 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	}
 #endif
 
+	if (ts->desc->wakeup_gesture) {
+		input_set_capability(ts->input_dev, EV_MSC, MSC_GESTURE);
+		device_init_wakeup(&client->dev, true);
+	}
+
 	sprintf(ts->phys, "input/ts");
 	ts->input_dev->name = NVT_TS_NAME;
 	ts->input_dev->phys = ts->phys;
@@ -1450,7 +1474,6 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 
 	ts->ic_state = NVT_IC_INIT;
 	ts->dev_pm_suspend = false;
-	ts->gesture_command_delayed = -1;
 	init_completion(&ts->dev_pm_suspend_completion);
 	ts->fw_debug = false;
 
@@ -1675,6 +1698,8 @@ static int32_t nvt_ts_suspend(struct device *dev)
 	pm_stay_awake(dev);
 	ts->ic_state = NVT_IC_SUSPEND_IN;
 
+	ts->db_wakeup = ts->desc->wakeup_gesture && double_tap && !ts->panel_on;
+
 	if (!ts->db_wakeup) {
 		if (!ts->irq_enabled)
 			NVT_LOG("IRQ already disabled\n");
@@ -1701,13 +1726,10 @@ static int32_t nvt_ts_suspend(struct device *dev)
 
 	if (ts->db_wakeup) {
 		/*---write command to enter "wakeup gesture mode"---*/
-		/*DoubleClick wakeup CMD was sent by display to meet timing*/
-		/*
 		buf[0] = EVENT_MAP_HOST_CMD;
 		buf[1] = 0x13;
 		CTP_SPI_WRITE(ts->client, buf, 2);
-		*/
-		enable_irq_wake(ts->client->irq);
+		nt36675_panel_keep_power(ts->panel_follower.panel);
 
 		NVT_LOG("Enabled touch wakeup gesture\n");
 	} else {
@@ -1785,7 +1807,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 	nvt_check_fw_reset_state(RESET_STATE_REK);
 
-	if (!ts->db_wakeup && !ts->irq_enabled) {
+	if (!ts->irq_enabled) {
 		nvt_irq_enable(true);
 	}
 
@@ -1805,12 +1827,6 @@ static int32_t nvt_ts_resume(struct device *dev)
 	} else {
 		NVT_ERR("IC state may error,caused by suspend/resume flow, please CHECK!!");
 	}
-	if (ts->gesture_command_delayed >= 0){
-		ts->db_wakeup = ts->gesture_command_delayed;
-		ts->gesture_command_delayed = -1;
-		NVT_LOG("execute delayed command, set double click wakeup %d\n", ts->db_wakeup);
-	}
-
 	if (ts->dev_pm_suspend)
 		pm_relax(dev);
 	NVT_LOG("end\n");
@@ -1820,10 +1836,8 @@ static int32_t nvt_ts_resume(struct device *dev)
 
 static int nvt_pm_suspend(struct device *dev)
 {
-	if (device_may_wakeup(dev) && ts->db_wakeup) {
-		NVT_LOG("enable touch irq wake\n");
-		enable_irq_wake(ts->client->irq);
-	}
+	if (device_may_wakeup(dev) && ts->db_wakeup && !bTouchIsAwake)
+		ts->irq_wake = !enable_irq_wake(ts->client->irq);
 	ts->dev_pm_suspend = true;
 	reinit_completion(&ts->dev_pm_suspend_completion);
 
@@ -1832,9 +1846,9 @@ static int nvt_pm_suspend(struct device *dev)
 
 static int nvt_pm_resume(struct device *dev)
 {
-	if (device_may_wakeup(dev) && ts->db_wakeup) {
-		NVT_LOG("disable touch irq wake\n");
+	if (ts->irq_wake) {
 		disable_irq_wake(ts->client->irq);
+		ts->irq_wake = false;
 	}
 	ts->dev_pm_suspend = false;
 	complete(&ts->dev_pm_suspend_completion);
@@ -1913,6 +1927,7 @@ static const struct nvt_ts_desc nt36675_desc = {
 	.auto_copy = AUTOCOPY_NOSUPPORT,
 	.input_calc_method = NVT_INPUT_CALC_NT36523,
 	.bld_crc_en_addr = 0x3F30E,
+	.wakeup_gesture = true,
 };
 
 static const struct nvt_ts_desc nt36532_desc = {

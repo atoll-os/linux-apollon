@@ -125,6 +125,7 @@ struct nvt_ts_desc {
 	enum nvt_input_calc_method input_calc_method;
 	/* bootloader CRC enable register, 0 if the chip has none */
 	uint32_t bld_crc_en_addr;
+	bool wakeup_gesture;	/* the panel can keep the chip powered for it */
 };
 
 struct nvt_ts_data {
@@ -189,7 +190,7 @@ struct nvt_ts_data {
 	bool dev_pm_suspend;
 	struct completion dev_pm_suspend_completion;
 	bool palm_sensor_switch;
-	int gesture_command_delayed;
+	bool irq_wake;
 	struct pinctrl *ts_pinctrl;
 	struct pinctrl_state *pinctrl_state_active;
 	struct pinctrl_state *pinctrl_state_suspend;
