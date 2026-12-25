@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * First starts of a mainline kernel on the Mi 10T Pro (apollon): processor, memory, the bootloader's picture,
+ * buttons and USB as a gadget. Everything that can store, charge, transmit or heat stays off, so such a start
+ * can change nothing on the phone. Parts get switched on one by one.
+ */
+#include "sm8250-xiaomi-apollo.dts"
+
+/ {
+	model = "Xiaomi Mi 10T Pro (probe)";
+
+	fingerprint_fpc { status = "disabled"; };
+	qseecom { status = "disabled"; };
+};
+
+/* storage: not even readable */
+&ufs_mem_hc { status = "disabled"; };
+&ufs_mem_phy { status = "disabled"; };
+
+/* battery and USB power: stays as the bootloader left it */
+&pm8150b_charger { status = "disabled"; };
+&pm8150b_fg { status = "disabled"; };
+&pm8150b_typec { status = "disabled"; };
+&pm8150b_vbus { status = "disabled"; };
+&i2c15 { status = "disabled"; };
+
+/* modem */
+&sdx55m_pon { status = "disabled"; };
+&pcie2 { status = "disabled"; };
+&pcie2_phy { status = "disabled"; };
+
+/* WLAN and Bluetooth */
+&pcie0 { status = "disabled"; };
+&pcie0_phy { status = "disabled"; };
+&uart6 { status = "disabled"; };
+&qca6390_pmu { status = "disabled"; };
+
+/* picture: only the bootloader's */
+&mdss { status = "disabled"; };
+&gpu { status = "disabled"; };
+&gmu { status = "disabled"; };
+&spi4 { status = "disabled"; };
+
+/* coprocessors, sound, cameras, small parts */
+&adsp { status = "disabled"; };
+&slpi { status = "disabled"; };
+&sound { status = "disabled"; };
+&wcd938x { status = "disabled"; };
+&rxmacro { status = "disabled"; };
+&txmacro { status = "disabled"; };
+&swr1 { status = "disabled"; };
+&swr2 { status = "disabled"; };
+&camss { status = "disabled"; };
+&cci0 { status = "disabled"; };
+&cci1 { status = "disabled"; };
+&venus { status = "disabled"; };
+&pm8150l_flash { status = "disabled"; };
+&i2c1 { status = "disabled"; };
+&i2c3 { status = "disabled"; };
+&i2c11 { status = "disabled"; };
+&i2c16 { status = "disabled"; };
+&spi2 { status = "disabled"; };
