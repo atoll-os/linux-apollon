@@ -835,6 +835,21 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+	/*
+	 * Constant frame rate: the firmware is to go by the rate it was given.
+	 * It would go by the buffers' timestamps, and these needn't be times:
+	 * GStreamer numbers the frames there, a second apart, which made the
+	 * stream twelve times as big as asked for.
+	 */
+	if (rate_control == HFI_RATE_CONTROL_VBR_CFR ||
+	    rate_control == HFI_RATE_CONTROL_CBR_CFR) {
+		ptype = HFI_PROPERTY_PARAM_VENC_DISABLE_RC_TIMESTAMP;
+		en.enable = 1;
+		ret = hfi_session_set_property(inst, ptype, &en);
+		if (ret)
+			return ret;
+	}
+
 	if (rate_control == HFI_RATE_CONTROL_CQ && ctr->const_quality) {
 		struct hfi_heic_frame_quality quality = {};
 
