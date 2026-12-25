@@ -134,6 +134,17 @@ config SND_SOC_QDSP6_USB
       with the SoC USB framework to initialize a session
       with active USB SND devices.
 
+config SND_SOC_QDSP6_Q6VOICE_DAI
+	tristate
+
+config SND_SOC_QDSP6_Q6VOICE
+	tristate "QDSP6 Q6Voice audio driver"
+	depends on SND_SOC_QDSP6
+	depends on MHI_BUS || !MHI_BUS
+	select SND_SOC_QDSP6_Q6VOICE_DAI
+	help
+	  Support for Qualcomm shared session management for q6voice services
+
 config SND_SOC_QDSP6
 	tristate "SoC ALSA audio driver for QDSP6"
 	depends on QCOM_APR
