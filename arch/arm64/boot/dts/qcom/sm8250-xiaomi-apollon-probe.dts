@@ -31,9 +31,10 @@
 &ufs_mem_hc { status = "disabled"; };
 &ufs_mem_phy { status = "disabled"; };
 
-/* battery and USB power: stays as the bootloader left it */
+/* charging stays as the bootloader left it */
 &pm8150b_charger { status = "disabled"; };
-&pm8150b_fg { status = "disabled"; };
+/* the gauge only reads; without the charger it has no word on "charging" */
+&pm8150b_fg { /delete-property/ power-supplies; };
 &pm8150b_typec { status = "disabled"; };
 &pm8150b_vbus { status = "disabled"; };
 &i2c15 { status = "disabled"; };
