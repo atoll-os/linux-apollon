@@ -149,6 +149,15 @@ static int csiphy_set_clock_rates(struct csiphy_device *csiphy)
 	if (link_freq < 0)
 		link_freq  = 0;
 
+	/*
+	 * The rule below sizes the clocks for D-PHY. A C-PHY link frequency is
+	 * a symbol rate, which runs past it at rates the PHY handles: the
+	 * vendor stack runs these clocks at their top level for every C-PHY
+	 * rate, so do the same.
+	 */
+	if (csiphy->cfg.csi2->cphy)
+		link_freq = 0;
+
 	for (i = 0; i < csiphy->nclocks; i++) {
 		struct camss_clock *clock = &csiphy->clock[i];
 
