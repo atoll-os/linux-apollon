@@ -269,6 +269,11 @@
 #define FLOAT_VOLTAGE_MIN_UV			3600000
 #define FLOAT_VOLTAGE_MAX_UV			4790000
 #define FLOAT_VOLTAGE_STEP_UV			10000
+/*
+ * How far under the battery's maximum to stay. Measured by the fuel gauge, the
+ * charger holds the battery 22 mV over the setting, and 11 mV more per ampere.
+ */
+#define FLOAT_VOLTAGE_MARGIN_UV			60000
 /* clang-format on */
 
 enum charger_status {
@@ -458,11 +463,10 @@ static int smb5_get_prop_status(struct smb5_chip *chip, int *val)
 		return rc;
 	}
 
-	if (stat[1] & VBATT_GTET_INHIBIT_BIT) {
-		*val = POWER_SUPPLY_STATUS_NOT_CHARGING;
-		return 0;
-	}
-
+	/*
+	 * Not VBATT_GTET_INHIBIT_BIT: it only says that the voltage is high, as
+	 * it is for the last part of every charge
+	 */
 	stat[0] = stat[0] & BATTERY_CHARGER_STATUS_MASK;
 
 	switch (stat[0]) {
@@ -1166,15 +1170,16 @@ static int smb5_probe(struct platform_device *pdev)
 	if (rc)
 		return rc;
 
-	if (chip->batt_info->voltage_max_design_uv < FLOAT_VOLTAGE_MIN_UV ||
+	if (chip->batt_info->voltage_max_design_uv <
+		    FLOAT_VOLTAGE_MIN_UV + FLOAT_VOLTAGE_MARGIN_UV ||
 	    chip->batt_info->voltage_max_design_uv > FLOAT_VOLTAGE_MAX_UV)
 		return dev_err_probe(chip->dev, -EINVAL,
 				     "battery's maximum of %d uV is out of range\n",
 				     chip->batt_info->voltage_max_design_uv);
 
 	/* Rounded down: never above the battery's maximum */
-	rc = (chip->batt_info->voltage_max_design_uv - FLOAT_VOLTAGE_MIN_UV) /
-	     FLOAT_VOLTAGE_STEP_UV;
+	rc = (chip->batt_info->voltage_max_design_uv - FLOAT_VOLTAGE_MARGIN_UV -
+	      FLOAT_VOLTAGE_MIN_UV) / FLOAT_VOLTAGE_STEP_UV;
 	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
 				FLOAT_VOLTAGE_SETTING_MASK, rc);
 	if (rc < 0)
