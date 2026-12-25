@@ -4,6 +4,7 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/clk.h>
+#include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -578,6 +579,16 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 			fdata.device_addr = 0;
 		else
 			fdata.device_addr = 0xdeadb000;
+
+		/*
+		 * The phones' firmware (VIDEO.VPU.1.0-00094) dies on a division
+		 * by zero when the last H.264 buffer has an address and no
+		 * length: hand it a real, empty one.
+		 */
+		if (inst->core->eos_da) {
+			fdata.device_addr = inst->core->eos_da;
+			fdata.alloc_len = SZ_4K;
+		}
 
 		ret = hfi_session_process_buf(inst, &fdata);
 
@@ -1790,6 +1801,10 @@ static int vdec_probe(struct platform_device *pdev)
 		return -EINVAL;
 
 	platform_set_drvdata(pdev, core);
+
+	if (IS_IRIS2(core) && !core->eos_da &&
+	    !dmam_alloc_coherent(core->dev, SZ_4K, &core->eos_da, GFP_KERNEL))
+		return -ENOMEM;
 
 	if (core->pm_ops->vdec_get) {
 		ret = core->pm_ops->vdec_get(dev);

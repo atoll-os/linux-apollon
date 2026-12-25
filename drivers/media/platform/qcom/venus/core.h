@@ -188,6 +188,7 @@ struct venus_format {
  * @venus_ver:	the venus firmware version
  * @dump_core:	a flag indicating that a core dump is required
  * @ocs:	OF changeset pointer
+ * @eos_da:	an empty buffer that carries the end of a stream to the decoder
  * @hwmode_dev:	a flag indicating that HW_CTRL_TRIGGER is used in clock driver
  */
 struct venus_core {
@@ -249,6 +250,7 @@ struct venus_core {
 	struct firmware_version venus_ver;
 	unsigned long dump_core;
 	struct of_changeset *ocs;
+	dma_addr_t eos_da;
 	bool hwmode_dev;
 };
 
