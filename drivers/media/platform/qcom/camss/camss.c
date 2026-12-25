@@ -4835,6 +4835,14 @@ static int camss_parse_ports(struct camss *camss)
 		ret = camss_parse_endpoint_node(dev, ep, csd);
 		if (ret < 0)
 			goto err_cleanup;
+
+		/* Only SM8250 has a C-PHY register sequence so far */
+		if (csd->interface.csi2.cphy &&
+		    camss->res->version != CAMSS_8250) {
+			dev_err(dev, "C-PHY is not supported on this SoC\n");
+			ret = -EINVAL;
+			goto err_cleanup;
+		}
 	}
 
 	return 0;
