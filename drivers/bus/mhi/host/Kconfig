@@ -21,6 +21,13 @@ config MHI_BUS_DEBUG
 	  reading and/or modifying some values within the MHI controller
 	  for debug and test purposes.
 
+config MHI_BUS_SATELLITE
+	tristate "MHI satellite (DSP-owned offload channels)"
+	depends on MHI_BUS && PCI && RPMSG
+	help
+	  Lets a Qualcomm DSP (ADSP/SLPI) drive offload channels of an MHI
+	  device, e.g. the ADSP voice path to an external SDX55M modem.
+
 config MHI_BUS_PCI_GENERIC
 	tristate "MHI PCI controller driver"
 	depends on MHI_BUS
