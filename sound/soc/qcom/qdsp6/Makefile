@@ -21,3 +21,4 @@ obj-$(CONFIG_SND_SOC_QDSP6_USB) += q6usb.o
 obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE) += q6cvp.o q6cvs.o q6mvm.o q6voice-common.o
 obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE) += q6voice.o q6voice-mailbox.o
 obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI) += q6voice-dai.o
+obj-m += q6afe-mius.o

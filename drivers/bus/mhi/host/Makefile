@@ -7,3 +7,4 @@ mhi_pci_generic-y += pci_generic.o
 
 obj-$(CONFIG_MHI_BUS_SATELLITE) += mhi_satellite.o
 mhi_satellite-y += satellite.o
+obj-m += mhi_sahara.o
