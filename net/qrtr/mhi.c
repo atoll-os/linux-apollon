@@ -170,9 +170,11 @@ static int __maybe_unused qcom_mhi_qrtr_pm_suspend_late(struct device *dev)
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*
 	 * If the device is in suspend state, then no need for the
-	 * client driver to unprepare the channels.
+	 * client driver to unprepare the channels. The same goes for one
+	 * its controller keeps in M0 to wake the system: its events wait
+	 * for the resume, a channel command's completion among them.
 	 */
-	if (state == MHI_STATE_M3)
+	if (state == MHI_STATE_M3 || mhi_dev->mhi_cntrl->wake_on_event)
 		return 0;
 
 	mhi_unprepare_from_transfer(mhi_dev);
@@ -190,9 +192,9 @@ static int __maybe_unused qcom_mhi_qrtr_pm_resume_early(struct device *dev)
 	/*
 	 * If the device is in suspend state, we won't unprepare channels
 	 * in suspend callback, therefore no need to prepare channels when
-	 * resume.
+	 * resume. (wake_on_event is cleared later, in the resume phase.)
 	 */
-	if (state == MHI_STATE_M3)
+	if (state == MHI_STATE_M3 || mhi_dev->mhi_cntrl->wake_on_event)
 		return 0;
 
 	rc = mhi_prepare_for_transfer(mhi_dev);
