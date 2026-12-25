@@ -503,6 +503,7 @@ struct aw8695_data {
 	struct regmap *regmap;
 	struct gpio_desc *reset_gpio;
 	bool running;
+	bool stale;	/* reset, and not yet configured again */
 	struct work_struct play_work;
 	/* Parameters from devicetree */
 	u32 f0_preset;
@@ -659,12 +660,14 @@ static int aw8695_haptics_play(struct input_dev *dev, void *data,
 	return 0;
 }
 
-static void aw8695_hw_reset(struct aw8695_data *haptics); // FIXME
+static int aw8695_init(struct aw8695_data *haptics);
+static int aw8695_ram_init(struct aw8695_data *haptics);
 
-static int aw8695_haptics_stop(struct aw8695_data *haptics)
+/* Never resets the chip: calibration calls this from inside a reload */
+static int aw8695_haptics_halt(struct aw8695_data *haptics)
 {
 	int err;
-	unsigned int read_buf;
+	unsigned int read_buf = 0;
 	struct device *dev = &haptics->client->dev;
 
 	err = regmap_update_bits(haptics->regmap, AW8695_GO,
@@ -673,15 +676,52 @@ static int aw8695_haptics_stop(struct aw8695_data *haptics)
 		return err;
 
 	err = regmap_read_poll_timeout(haptics->regmap, AW8695_GLB_STATE, read_buf,
-			(read_buf & 0x0f) == 0, 2000, 2000 * 100);
-	if (err) {
-		dev_err(dev, "Did not enter standby: %d\n", err);
-		// FIXME
-		aw8695_hw_reset(haptics);
-		return err;
-	}
+			(read_buf & 0x0f) == 0, 2000, 50000);
+	if (!err)
+		return aw8695_set_work_mode(haptics, AW8695_STANDBY_MODE);
 
-	return aw8695_set_work_mode(haptics, AW8695_STANDBY_MODE);
+	/* Still playing: standby cuts the output and keeps the configuration */
+	dev_warn_ratelimited(dev, "Still playing after stop (%d, state 0x%x), forcing standby\n",
+			     err, read_buf);
+	err = aw8695_set_work_mode(haptics, AW8695_STANDBY_MODE);
+	if (!err)
+		err = regmap_read_poll_timeout(haptics->regmap, AW8695_GLB_STATE, read_buf,
+				(read_buf & 0x0f) == 0, 1000, 20000);
+
+	return err;
+}
+
+/*
+ * A reset clears every register and the waveform in SRAM. Playing without
+ * them drives the motor with whatever the SRAM holds, so load both again.
+ */
+static int aw8695_reload(struct aw8695_data *haptics)
+{
+	int err;
+
+	haptics->stale = true;
+	err = aw8695_init(haptics);
+	if (err)
+		return err;
+
+	err = aw8695_ram_init(haptics);
+	if (err)
+		return err;
+
+	haptics->stale = false;
+	return 0;
+}
+
+static int aw8695_haptics_stop(struct aw8695_data *haptics)
+{
+	int err;
+
+	err = aw8695_haptics_halt(haptics);
+	if (!err && !haptics->stale)
+		return 0;
+
+	dev_warn_ratelimited(&haptics->client->dev, "Resetting (%d)\n", err);
+	return aw8695_reload(haptics);
 }
 
 static int aw8695_haptics_start(struct aw8695_data *haptics)
@@ -691,6 +731,12 @@ static int aw8695_haptics_start(struct aw8695_data *haptics)
 	err = aw8695_haptics_stop(haptics);
 	if (err)
 		return err;
+
+	/*
+	 * Woken straight from standby, the chip now and then ignores the next
+	 * stop. A rest makes that rarer; aw8695_haptics_halt() ends the others.
+	 */
+	usleep_range(2000, 2500);
 
 	/* Configure for waveform #1 to be played infinitely */
 	err = regmap_write(haptics->regmap, AW8695_WAVSEQ1, 0x1);
@@ -825,7 +871,7 @@ static int aw8695_haptic_get_f0(struct aw8695_data *haptics)
 	int f0;
 	int err;
 
-	err = aw8695_haptics_stop(haptics);
+	err = aw8695_haptics_halt(haptics);
 	if (err)
 		return err;
 
@@ -993,7 +1039,7 @@ static int aw8695_haptic_f0_calibration(struct aw8695_data *haptics)
 	if (err)
 		return err;
 
-	return aw8695_haptics_stop(haptics);
+	return aw8695_haptics_halt(haptics);
 }
 
 static int aw8695_init(struct aw8695_data *haptics)
