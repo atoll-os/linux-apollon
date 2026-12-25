@@ -806,7 +806,19 @@ static int s5k5e9_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
+	/*
+	 * On the Mi 10T Pro the first power up after the regulators were
+	 * registered can read a wrong id (0x2000), the next one the right one.
+	 */
 	ret = s5k5e9_identify_sensor(s5k5e9);
+	for (int i = 0; ret && i < 3; i++) {
+		s5k5e9_power_off(s5k5e9->dev);
+		fsleep(20 * USEC_PER_MSEC);
+		ret = s5k5e9_power_on(s5k5e9->dev);
+		if (ret)
+			return ret;
+		ret = s5k5e9_identify_sensor(s5k5e9);
+	}
 	if (ret)
 		goto error_power_off;
 
