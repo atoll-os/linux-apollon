@@ -173,7 +173,16 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 		channels->min = channels->max = 1;
 	else
 		channels->min = channels->max = 2;
-	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+	/*
+	 * the ADSP's ultrasound engine writes 24 bit samples whatever its
+	 * playback port is set to: at 16 bit it comes out as loud noise
+	 */
+	if (cpu_dai->id == TERTIARY_TDM_RX_1) {
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
+	} else {
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+	}
 
 	return 0;
 }
@@ -275,6 +284,12 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 	switch (cpu_dai->id) {
 	case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
 		return sm8250_tdm_snd_hw_params(substream, params);
+	case TX_CODEC_DMA_TX_4: {
+		/* the ultrasound mic: tx macro decimator 2 is DMA channel 2 */
+		const unsigned int mask = BIT(2);
+
+		return snd_soc_dai_set_channel_map(cpu_dai, 1, &mask, 0, NULL);
+	}
 	}
 
 	return 0;
