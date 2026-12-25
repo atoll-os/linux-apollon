@@ -16,6 +16,7 @@
 #include <linux/kernel.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/of.h>
@@ -256,6 +257,11 @@
 #define DCP_CURRENT_UA			3300000
 #define CURRENT_MAX_UA			DCP_CURRENT_UA
 
+/* Charge limit: resume this far below the end threshold by default */
+#define LIMIT_HYSTERESIS		5
+/* How often the limit is checked while charging and awake */
+#define LIMIT_POLL_MS			60000
+
 /* pmi8150b registers represent current in increments of 1/40th of an amp */
 #define CURRENT_SCALE_FACTOR		50000
 /* clang-format on */
@@ -290,6 +296,12 @@ struct smb5_register {
  * @usb_in_i_chan:	USB_IN current measurement channel
  * @usb_in_v_chan:	USB_IN voltage measurement channel
  * @chg_psy:		Charger power supply instance
+ * @limit_lock:		Serialises the charge limit
+ * @limit_work:		Checks the charge limit while plugged in
+ * @psy_nb:		Battery changes, for the charge limit
+ * @end_threshold:	Stop charging at this capacity (100: no limit)
+ * @start_threshold:	Charge again at this capacity (0: end - 5)
+ * @limited:		Charging is off because of the limit
  */
 struct smb5_chip {
 	struct device *dev;
@@ -306,6 +318,13 @@ struct smb5_chip {
 	struct iio_channel *usb_in_v_chan;
 
 	struct power_supply *chg_psy;
+
+	struct mutex limit_lock;
+	struct delayed_work limit_work;
+	struct notifier_block psy_nb;
+	int end_threshold;
+	int start_threshold;
+	bool limited;
 };
 
 static enum power_supply_property smb5_properties[] = {
@@ -319,6 +338,8 @@ static enum power_supply_property smb5_properties[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_CHARGING_ENABLED,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
 };
 
 static int smb5_get_prop_usb_online(struct smb5_chip *chip, int *val)
@@ -480,6 +501,121 @@ static int smb5_set_prop_charging_enabled(struct smb5_chip *chip, unsigned int v
 					CHARGING_ENABLE_CMD_BIT, val ? CHARGING_ENABLE_CMD_BIT : 0);
 }
 
+static int smb5_battery_capacity(struct power_supply *psy, void *data)
+{
+	union power_supply_propval val;
+	int *capacity = data;
+
+	if (psy->desc->type != POWER_SUPPLY_TYPE_BATTERY)
+		return 0;
+	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val))
+		return 0;
+	*capacity = val.intval;
+	return 1;	/* the first battery with a capacity */
+}
+
+/*
+ * The charge limit: charging off at @end_threshold, on again at
+ * @start_threshold, by the capacity the fuel gauge reports. Checked on every
+ * battery change, on a threshold write and every minute while plugged in
+ * and awake; asleep on the cable it can charge past the limit until the next
+ * battery change or wake. Charging only is switched: the phone keeps running
+ * from the charger.
+ */
+static void smb5_apply_limit(struct smb5_chip *chip)
+{
+	int capacity = -1, start, online = 0;
+	bool changed = false, want;
+
+	power_supply_for_each_psy(&capacity, smb5_battery_capacity);
+
+	mutex_lock(&chip->limit_lock);
+	start = chip->start_threshold ?:
+		max(chip->end_threshold - LIMIT_HYSTERESIS, 0);
+	if (chip->end_threshold >= 100)
+		want = false;
+	else if (capacity >= 0 && capacity >= chip->end_threshold)
+		want = true;
+	else if (capacity >= 0 && capacity <= start)
+		want = false;
+	else
+		want = chip->limited;
+	if (want != chip->limited) {
+		if (smb5_set_prop_charging_enabled(chip, !want) < 0) {
+			dev_err(chip->dev, "charge limit: can't switch charging\n");
+		} else {
+			chip->limited = want;
+			changed = true;
+		}
+	}
+	if (changed)
+		dev_info(chip->dev, "charge limit %d%%: charging %s at %d%%\n",
+			 chip->end_threshold, chip->limited ? "off" : "on",
+			 capacity);
+	mutex_unlock(&chip->limit_lock);
+
+	if (changed)
+		power_supply_changed(chip->chg_psy);
+
+	smb5_get_prop_usb_online(chip, &online);
+	if (online && chip->end_threshold < 100)
+		mod_delayed_work(system_wq, &chip->limit_work,
+				 msecs_to_jiffies(LIMIT_POLL_MS));
+}
+
+static void smb5_limit_work(struct work_struct *work)
+{
+	struct smb5_chip *chip = container_of(work, struct smb5_chip,
+					      limit_work.work);
+
+	smb5_apply_limit(chip);
+}
+
+static int smb5_psy_notifier(struct notifier_block *nb, unsigned long event,
+			     void *data)
+{
+	struct smb5_chip *chip = container_of(nb, struct smb5_chip, psy_nb);
+	struct power_supply *psy = data;
+
+	if (event == PSY_EVENT_PROP_CHANGED &&
+	    psy->desc->type == POWER_SUPPLY_TYPE_BATTERY)
+		mod_delayed_work(system_wq, &chip->limit_work, 0);
+	return NOTIFY_OK;
+}
+
+static void smb5_unregister_notifier(void *data)
+{
+	struct smb5_chip *chip = data;
+
+	power_supply_unreg_notifier(&chip->psy_nb);
+	cancel_delayed_work_sync(&chip->limit_work);
+}
+
+static int smb5_set_threshold(struct smb5_chip *chip,
+			      enum power_supply_property psp, int val)
+{
+	int ret = 0;
+
+	mutex_lock(&chip->limit_lock);
+	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD) {
+		if (val < 1 || val > 100 ||
+		    (chip->start_threshold && val <= chip->start_threshold))
+			ret = -EINVAL;
+		else
+			chip->end_threshold = val;
+	} else {
+		/* 0: LIMIT_HYSTERESIS below the end */
+		if (val < 0 || val > 100 || (val && val >= chip->end_threshold))
+			ret = -EINVAL;
+		else
+			chip->start_threshold = val;
+	}
+	mutex_unlock(&chip->limit_lock);
+	if (!ret)
+		mod_delayed_work(system_wq, &chip->limit_work, 0);
+	return ret;
+}
+
 static void smb5_status_change_work(struct work_struct *work)
 {
 	unsigned int charger_type, current_ua;
@@ -621,6 +757,12 @@ static int smb5_get_property(struct power_supply *psy,
 		return smb5_apsd_get_charger_type(chip, &val->intval);
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
 		return smb5_get_prop_charging_enabled(chip, &val->intval);
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		val->intval = READ_ONCE(chip->start_threshold);
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		val->intval = READ_ONCE(chip->end_threshold);
+		return 0;
 	default:
 		dev_err(chip->dev, "invalid property: %d\n", psp);
 		return -EINVAL;
@@ -637,7 +779,14 @@ static int smb5_set_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		return smb5_set_current_limit(chip, val->intval);
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+		/* a write by hand overrides the limit until it acts again */
+		mutex_lock(&chip->limit_lock);
+		chip->limited = false;
+		mutex_unlock(&chip->limit_lock);
 		return smb5_set_prop_charging_enabled(chip, val->intval);
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		return smb5_set_threshold(chip, psp, val->intval);
 	default:
 		dev_err(chip->dev, "No setter for property: %d\n", psp);
 		return -EINVAL;
@@ -650,6 +799,8 @@ static int smb5_property_is_writable(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
 		return 1;
 	default:
 		return 0;
@@ -681,6 +832,7 @@ static irqreturn_t smb5_handle_usb_plugin(int irq, void *data)
 
 	schedule_delayed_work(&chip->status_change_work,
 			      msecs_to_jiffies(1500));
+	mod_delayed_work(system_wq, &chip->limit_work, msecs_to_jiffies(2000));
 
 	return IRQ_HANDLED;
 }
@@ -852,6 +1004,9 @@ static int smb5_probe(struct platform_device *pdev)
 
 	chip->dev = &pdev->dev;
 	chip->name = pdev->name;
+	chip->end_threshold = 100;
+	mutex_init(&chip->limit_lock);
+	INIT_DELAYED_WORK(&chip->limit_work, smb5_limit_work);
 
 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!chip->regmap)
@@ -907,6 +1062,15 @@ static int smb5_probe(struct platform_device *pdev)
 	if (rc)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to init status change work\n");
+
+	chip->psy_nb.notifier_call = smb5_psy_notifier;
+	rc = power_supply_reg_notifier(&chip->psy_nb);
+	if (rc)
+		return dev_err_probe(chip->dev, rc,
+				     "Failed to watch the battery\n");
+	rc = devm_add_action_or_reset(chip->dev, smb5_unregister_notifier, chip);
+	if (rc)
+		return rc;
 
 	rc = (chip->batt_info->voltage_max_design_uv - 3487500) / 7500 + 1;
 	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
