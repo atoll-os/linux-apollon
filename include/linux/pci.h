@@ -644,6 +644,11 @@ struct pci_host_bridge {
 	u8 (*swizzle_irq)(struct pci_dev *, u8 *); /* Platform IRQ swizzler */
 	int (*map_irq)(const struct pci_dev *, u8, u8);
 	void (*release_fn)(struct pci_host_bridge *);
+	/*
+	 * Reset a Root Port and its link when a plain Secondary Bus Reset
+	 * cannot bring the link back (e.g. PERST# owned by the host driver)
+	 */
+	int (*reset_root_port)(struct pci_host_bridge *bridge, struct pci_dev *dev);
 	int (*enable_device)(struct pci_host_bridge *bridge, struct pci_dev *dev);
 	void (*disable_device)(struct pci_host_bridge *bridge, struct pci_dev *dev);
 	void		*release_data;

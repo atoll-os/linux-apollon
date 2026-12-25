@@ -4853,6 +4853,17 @@ void __weak pcibios_reset_secondary_bus(struct pci_dev *dev)
  */
 int pci_bridge_secondary_bus_reset(struct pci_dev *dev)
 {
+	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
+	int ret;
+
+	if (pci_is_root_bus(dev->bus) && host && host->reset_root_port) {
+		ret = host->reset_root_port(host, dev);
+		if (ret)
+			return ret;
+
+		return pci_bridge_wait_for_secondary_bus(dev, "Root Port reset");
+	}
+
 	if (!dev->block_cfg_access)
 		pci_warn_once(dev, "unlocked secondary bus reset via: %pS\n",
 			      __builtin_return_address(0));
