@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
 
@@ -314,14 +315,23 @@ static struct mhi_event_config mhi_qcom_sa8775p_events[] = {
 };
 
 static const struct mhi_channel_config modem_qcom_v1_mhi_channels[] = {
+	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 128, 1),
+	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 128, 1),
 	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
 	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
+	MHI_CHANNEL_CONFIG_UL(10, "EFS", 32, 1),
+	MHI_CHANNEL_CONFIG_DL(11, "EFS", 32, 1),
+	MHI_CHANNEL_CONFIG_UL_SBL(16, "BL", 32, 1),
+	MHI_CHANNEL_CONFIG_DL_SBL(17, "BL", 32, 1),
 	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 0),
 	MHI_CHANNEL_CONFIG_DL(13, "MBIM", 4, 0),
 	MHI_CHANNEL_CONFIG_UL(14, "QMI", 4, 0),
 	MHI_CHANNEL_CONFIG_DL(15, "QMI", 4, 0),
-	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 8, 0),
-	MHI_CHANNEL_CONFIG_DL(21, "IPCR", 8, 0),
+	/* 8-element rings fill on QRTR bursts (ns announcements, TFTP windows) */
+	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 64, 0),
+	MHI_CHANNEL_CONFIG_DL(21, "IPCR", 64, 0),
+	MHI_CHANNEL_CONFIG_UL(32, "DUN", 32, 0),
+	MHI_CHANNEL_CONFIG_DL(33, "DUN", 32, 0),
 	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 0),
 	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 0),
 	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
@@ -332,7 +342,7 @@ static const struct mhi_channel_config modem_qcom_v1_mhi_channels[] = {
 
 static struct mhi_event_config modem_qcom_v1_mhi_events[] = {
 	/* first ring is control+data ring */
-	MHI_EVENT_CONFIG_CTRL(0, 64),
+	MHI_EVENT_CONFIG_CTRL(0, 256),
 	/* DIAG dedicated event ring */
 	MHI_EVENT_CONFIG_DATA(1, 128),
 	/* Software channels dedicated event ring */
@@ -413,6 +423,100 @@ static const struct mhi_pci_dev_info mhi_qcom_sdx55_info = {
 	.dma_data_width = 32,
 	.mru_default = 32768,
 	.sideband_wake = false,
+};
+
+/* ADSP-owned channels: rings and contexts come from the ADSP (mhi_satellite) */
+#define MHI_CHANNEL_CONFIG_OFFLOAD(ch_num, ch_name, ev_ring) \
+	{						\
+		.num = ch_num,				\
+		.name = ch_name,			\
+		.num_elements = 1,			\
+		.event_ring = ev_ring,			\
+		.dir = DMA_FROM_DEVICE,			\
+		.ee_mask = BIT(MHI_EE_AMSS),		\
+		.offload_channel = true,		\
+	}
+
+#define MHI_EVENT_CONFIG_OFFLOAD(el_count) \
+	{					\
+		.num_elements = el_count,	\
+		.priority = 1,			\
+		.mode = MHI_DB_BRST_ENABLE,	\
+		.data_type = MHI_ER_DATA,	\
+		.client_managed = true,		\
+		.offload_channel = true,	\
+		.channel = U32_MAX,		\
+	}
+
+/* same layout as the vendor kernel: ADSP/SLPI offload rings 4/5, IP_HW0 on 6/7 */
+static const struct mhi_channel_config modem_sdx55m_mhi_channels[] = {
+	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 128, 1),
+	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 128, 1),
+	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
+	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
+	MHI_CHANNEL_CONFIG_UL(10, "EFS", 32, 1),
+	MHI_CHANNEL_CONFIG_DL(11, "EFS", 32, 1),
+	MHI_CHANNEL_CONFIG_UL_SBL(16, "BL", 32, 1),
+	MHI_CHANNEL_CONFIG_DL_SBL(17, "BL", 32, 1),
+	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 0),
+	MHI_CHANNEL_CONFIG_DL(13, "MBIM", 4, 0),
+	MHI_CHANNEL_CONFIG_UL(14, "QMI", 4, 0),
+	MHI_CHANNEL_CONFIG_DL(15, "QMI", 4, 0),
+	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 64, 0),
+	MHI_CHANNEL_CONFIG_DL(21, "IPCR", 64, 0),
+	MHI_CHANNEL_CONFIG_UL(32, "DUN", 32, 0),
+	MHI_CHANNEL_CONFIG_DL(33, "DUN", 32, 0),
+	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 0),
+	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 0),
+	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
+	MHI_CHANNEL_CONFIG_DL(47, "IP_SW0", 64, 3),
+	MHI_CHANNEL_CONFIG_OFFLOAD(50, "ADSP_0", 4),
+	MHI_CHANNEL_CONFIG_OFFLOAD(51, "ADSP_1", 4),
+	MHI_CHANNEL_CONFIG_OFFLOAD(70, "ADSP_2", 4),
+	MHI_CHANNEL_CONFIG_OFFLOAD(71, "ADSP_3", 4),
+	/* voted by the host while voice runs, like the vendor voice_mhi */
+	MHI_CHANNEL_CONFIG_OFFLOAD(80, "AUDIO_VOICE_0", 0),
+	MHI_CHANNEL_CONFIG_HW_UL(100, "IP_HW0", 128, 6),
+	MHI_CHANNEL_CONFIG_HW_DL(101, "IP_HW0", 128, 7),
+};
+
+static struct mhi_event_config modem_sdx55m_mhi_events[] = {
+	MHI_EVENT_CONFIG_CTRL(0, 256),
+	MHI_EVENT_CONFIG_DATA(1, 128),
+	MHI_EVENT_CONFIG_SW_DATA(2, 64),
+	MHI_EVENT_CONFIG_SW_DATA(3, 64),
+	MHI_EVENT_CONFIG_OFFLOAD(512),
+	MHI_EVENT_CONFIG_OFFLOAD(512),
+	MHI_EVENT_CONFIG_HW_DATA(6, 1024, 100),
+	MHI_EVENT_CONFIG_HW_DATA(7, 2048, 101)
+};
+
+static const struct mhi_controller_config modem_sdx55m_mhi_config = {
+	.max_channels = 128,
+	.timeout_ms = 8000,
+	.num_channels = ARRAY_SIZE(modem_sdx55m_mhi_channels),
+	.ch_cfg = modem_sdx55m_mhi_channels,
+	.num_events = ARRAY_SIZE(modem_sdx55m_mhi_events),
+	.event_cfg = modem_sdx55m_mhi_events,
+};
+
+/*
+ * SDX55M soldered next to an SM8250 (Xiaomi apollo): no flash, same PCI ids as
+ * the Foxconn T99W175 module. Selected when the endpoint's DT node carries
+ * firmware-name (sbl1 over BHI, remaining images over the SAHARA channel).
+ */
+static const struct mhi_pci_dev_info mhi_qcom_sdx55m_flashless_info = {
+	.name = "qcom-sdx55m-flashless",
+	.fw = "qcom/sdx55m/sbl1.mbn",
+	.edl = "qcom/sdx55m/edl.mbn",
+	.edl_trigger = true,
+	.config = &modem_sdx55m_mhi_config,
+	.bar_num = MHI_PCI_DEFAULT_BAR_NUM,
+	/* modem DMA window, downstream iova_stop 0x3fffffff */
+	.dma_data_width = 30,
+	.mru_default = 32768,
+	.sideband_wake = false,
+	.no_m3 = true,
 };
 
 static const struct mhi_pci_dev_info mhi_qcom_sdx35_info = {
@@ -1365,7 +1469,11 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	struct mhi_pci_device *mhi_pdev;
 	struct mhi_controller *mhi_cntrl;
 	unsigned int dma_data_width;
+	const char *fw_name = NULL;
 	int err;
+
+	if (!device_property_read_string(&pdev->dev, "firmware-name", &fw_name))
+		info = &mhi_qcom_sdx55m_flashless_info;
 
 	dev_info(&pdev->dev, "MHI PCI device found: %s\n", info->name);
 
@@ -1393,7 +1501,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	mhi_cntrl->cntrl_dev = &pdev->dev;
 	mhi_cntrl->iova_start = 0;
 	mhi_cntrl->iova_stop = (dma_addr_t)DMA_BIT_MASK(dma_data_width);
-	mhi_cntrl->fw_image = info->fw;
+	mhi_cntrl->fw_image = fw_name ? fw_name : info->fw;
 	mhi_cntrl->edl_image = info->edl;
 
 	mhi_cntrl->read_reg = mhi_pci_read_reg;
