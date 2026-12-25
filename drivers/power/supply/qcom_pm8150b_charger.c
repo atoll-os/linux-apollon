@@ -302,6 +302,8 @@ struct smb5_register {
  * @end_threshold:	Stop charging at this capacity (100: no limit)
  * @start_threshold:	Charge again at this capacity (0: end - 5)
  * @limited:		Charging is off because of the limit
+ * @pump:		A charge pump charges the battery, so this charger's own
+ *			charging is off; set and cleared through charge_pump
  */
 struct smb5_chip {
 	struct device *dev;
@@ -325,6 +327,7 @@ struct smb5_chip {
 	int end_threshold;
 	int start_threshold;
 	bool limited;
+	bool pump;
 };
 
 static enum power_supply_property smb5_properties[] = {
@@ -434,6 +437,12 @@ static int smb5_get_prop_status(struct smb5_chip *chip, int *val)
 		return rc;
 	}
 
+	/* Charging is off here because the charge pump charges instead */
+	if (READ_ONCE(chip->pump) && !READ_ONCE(chip->limited)) {
+		*val = POWER_SUPPLY_STATUS_CHARGING;
+		return 0;
+	}
+
 	rc = regmap_bulk_read(chip->regmap,
 			      chip->base + BATTERY_CHARGER_STATUS_1, &stat, 2);
 	if (rc < 0) {
@@ -525,11 +534,21 @@ static int smb5_battery_capacity(struct power_supply *psy, void *data)
 static void smb5_apply_limit(struct smb5_chip *chip)
 {
 	int capacity = -1, start, online = 0;
-	bool changed = false, want;
+	bool changed = false, limit_changed = false, want;
 
 	power_supply_for_each_psy(&capacity, smb5_battery_capacity);
+	smb5_get_prop_usb_online(chip, &online);
 
 	mutex_lock(&chip->limit_lock);
+	/* Unplugged: the charge pump has nothing to run on, charging is ours */
+	if (!online && chip->pump) {
+		chip->pump = false;
+		if (smb5_set_prop_charging_enabled(chip, !chip->limited) < 0)
+			dev_err(chip->dev, "charge pump: can't switch charging back on\n");
+		else
+			dev_info(chip->dev, "charge pump: unplugged, charging handed back\n");
+		changed = true;
+	}
 	start = chip->start_threshold ?:
 		max(chip->end_threshold - LIMIT_HYSTERESIS, 0);
 	if (chip->end_threshold >= 100)
@@ -541,14 +560,14 @@ static void smb5_apply_limit(struct smb5_chip *chip)
 	else
 		want = chip->limited;
 	if (want != chip->limited) {
-		if (smb5_set_prop_charging_enabled(chip, !want) < 0) {
+		if (smb5_set_prop_charging_enabled(chip, !want && !chip->pump) < 0) {
 			dev_err(chip->dev, "charge limit: can't switch charging\n");
 		} else {
 			chip->limited = want;
-			changed = true;
+			changed = limit_changed = true;
 		}
 	}
-	if (changed)
+	if (limit_changed)
 		dev_info(chip->dev, "charge limit %d%%: charging %s at %d%%\n",
 			 chip->end_threshold, chip->limited ? "off" : "on",
 			 capacity);
@@ -557,7 +576,6 @@ static void smb5_apply_limit(struct smb5_chip *chip)
 	if (changed)
 		power_supply_changed(chip->chg_psy);
 
-	smb5_get_prop_usb_online(chip, &online);
 	if (online && chip->end_threshold < 100)
 		mod_delayed_work(system_wq, &chip->limit_work,
 				 msecs_to_jiffies(LIMIT_POLL_MS));
@@ -807,6 +825,60 @@ static int smb5_property_is_writable(struct power_supply *psy,
 	}
 }
 
+/*
+ * charge_pump: 1 while a charge pump (driven from user space) charges the
+ * battery. This charger's own charging is then off, the status still reads
+ * "Charging", and the charge limit still switches it to "Not charging". 0,
+ * or unplugging, hands charging back. Written only while plugged in.
+ */
+static ssize_t charge_pump_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct smb5_chip *chip = power_supply_get_drvdata(dev_get_drvdata(dev));
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(chip->pump));
+}
+
+static ssize_t charge_pump_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct smb5_chip *chip = power_supply_get_drvdata(dev_get_drvdata(dev));
+	int online = 0, rc;
+	bool pump;
+
+	rc = kstrtobool(buf, &pump);
+	if (rc)
+		return rc;
+
+	smb5_get_prop_usb_online(chip, &online);
+	mutex_lock(&chip->limit_lock);
+	if (pump && !online) {
+		rc = -ENODEV;
+	} else if (pump != chip->pump) {
+		rc = smb5_set_prop_charging_enabled(chip,
+						    !chip->limited && !pump);
+		if (!rc) {
+			chip->pump = pump;
+			dev_info(chip->dev, "charge pump: %s\n",
+				 pump ? "charging instead" : "charging handed back");
+		}
+	}
+	mutex_unlock(&chip->limit_lock);
+	if (rc)
+		return rc;
+
+	power_supply_changed(chip->chg_psy);
+	return count;
+}
+static DEVICE_ATTR_RW(charge_pump);
+
+static struct attribute *smb5_attrs[] = {
+	&dev_attr_charge_pump.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(smb5);
+
 static irqreturn_t smb5_handle_batt_overvoltage(int irq, void *data)
 {
 	struct smb5_chip *chip = data;
@@ -1035,6 +1107,7 @@ static int smb5_probe(struct platform_device *pdev)
 
 	supply_config.drv_data = chip;
 	supply_config.fwnode = pdev->dev.fwnode;
+	supply_config.attr_grp = smb5_groups;
 
 	desc = devm_kzalloc(chip->dev, sizeof(smb5_psy_desc), GFP_KERNEL);
 	if (!desc)
