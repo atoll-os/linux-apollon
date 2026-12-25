@@ -18,6 +18,9 @@
 
 #define MI2S_BCLK_RATE		1536000
 #define TDM_BCLK_RATE		12288000
+/* TERT TDM amps run at 96 kHz: their protection tuning is made for that rate */
+#define TERT_TDM_RATE		96000
+#define TERT_TDM_BCLK_RATE	24576000
 
 static unsigned int tdm_slot_offset[8] = {0, 4, 8, 12, 16, 20, 24, 28};
 
@@ -29,6 +32,7 @@ struct sm8250_snd_data {
 	bool usb_offload_jack_setup;
 	struct snd_soc_jack dp_jack;
 	bool jack_setup;
+	unsigned int tx3_channels;
 };
 
 static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
@@ -63,9 +67,11 @@ static int sm8250_tdm_snd_hw_params(struct snd_pcm_substream *substream,
 {
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai;
+	unsigned int rx_slot;
 
 	int ret = 0;
-	int channels, slots, slot_width;
+	int channels, slots, slot_width, j;
 
 	channels = params_channels(params);
 	slots = 8;
@@ -86,6 +92,18 @@ static int sm8250_tdm_snd_hw_params(struct snd_pcm_substream *substream,
 	          dev_err(rtd->dev, "%s: failed to set channel map, err:%d\n",
 	                          __func__, ret);
 	          goto end;
+	  }
+
+	  /* one mono amp per TDM slot, in codec order; amp slots count in sample widths */
+	  for_each_rtd_codec_dais(rtd, j, codec_dai) {
+		  rx_slot = j * slot_width / params_width(params);
+		  ret = snd_soc_dai_set_channel_map(codec_dai, 0, NULL, 1, &rx_slot);
+		  if (ret < 0 && ret != -ENOTSUPP) {
+			  dev_err(rtd->dev, "%s: failed to set codec channel map, err:%d\n",
+				  __func__, ret);
+			  goto end;
+		  }
+		  ret = 0;
 	  }
 	} else {
 	   ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0xf, 0,
@@ -117,9 +135,18 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_interval *channels = hw_param_interval(params,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 
-	rate->min = rate->max = 48000;
-	channels->min = channels->max = 2;
+	if (cpu_dai->id == TERTIARY_TDM_RX_0)
+		rate->min = rate->max = TERT_TDM_RATE;
+	else
+		rate->min = rate->max = 48000;
+	/* one mic per decimator: mono for recording, both mics for voice */
+	if (cpu_dai->id == TX_CODEC_DMA_TX_3)
+		channels->min = channels->max = data->tx3_channels;
+	else
+		channels->min = channels->max = 2;
 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 
 	return 0;
@@ -171,11 +198,13 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_DSP_A;
 		snd_soc_dai_set_sysclk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_TER_TDM_IBIT,
-			TDM_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
+			TERT_TDM_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
 
 		for_each_rtd_codec_dais(rtd, j, codec_dai) {
 			ret = snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
-			snd_soc_dai_set_sysclk(codec_dai, 0, TDM_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
+			/* amp PLL reference: clock id 0 is the bit clock (CS35L41_CLKID_SCLK) */
+			snd_soc_component_set_sysclk(codec_dai->component, 0, 0,
+						     TERT_TDM_BCLK_RATE, SND_SOC_CLOCK_IN);
 			if (ret < 0) {
 				dev_err(rtd->dev, "TDM fmt err:%d\n", ret);
 				return ret;
@@ -260,6 +289,42 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
 	}
 }
 
+static const char *const sm8250_tx3_channels_text[] = { "One", "Two" };
+static SOC_ENUM_SINGLE_EXT_DECL(sm8250_tx3_channels_enum, sm8250_tx3_channels_text);
+
+static int sm8250_tx3_channels_get(struct snd_kcontrol *kcontrol,
+				   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
+
+	ucontrol->value.enumerated.item[0] = data->tx3_channels - 1;
+
+	return 0;
+}
+
+static int sm8250_tx3_channels_put(struct snd_kcontrol *kcontrol,
+				   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(card);
+	unsigned int channels = ucontrol->value.enumerated.item[0] + 1;
+
+	if (channels > ARRAY_SIZE(sm8250_tx3_channels_text))
+		return -EINVAL;
+	if (channels == data->tx3_channels)
+		return 0;
+	data->tx3_channels = channels;
+
+	return 1;
+}
+
+/* applied at the next back end hw_params, as the vendor "TX_CDC_DMA_TX_3 Channels" */
+static const struct snd_kcontrol_new sm8250_controls[] = {
+	SOC_ENUM_EXT("TX_CODEC_DMA_TX_3 Channels", sm8250_tx3_channels_enum,
+		     sm8250_tx3_channels_get, sm8250_tx3_channels_put),
+};
+
 static int sm8250_platform_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card;
@@ -285,6 +350,9 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 		return ret;
 
 	card->driver_name = of_device_get_match_data(dev);
+	data->tx3_channels = 1;
+	card->controls = sm8250_controls;
+	card->num_controls = ARRAY_SIZE(sm8250_controls);
 	sm8250_add_be_ops(card);
 	return devm_snd_soc_register_card(dev, card);
 }
