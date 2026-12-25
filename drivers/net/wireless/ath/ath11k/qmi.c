@@ -1739,7 +1739,9 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
 	req.cal_done_valid = 1;
 	req.cal_done = ab->qmi.cal_done;
 
-	if (ab->hw_params.internal_sleep_clock) {
+	/* A phone wires the platform's 32 kHz clock to the chip and says so */
+	if (ab->hw_params.internal_sleep_clock &&
+	    !of_property_read_bool(ab->dev->of_node, "qcom,external-sleep-clock")) {
 		req.nm_modem_valid = 1;
 
 		/* Notify firmware that this is non-qualcomm platform. */
