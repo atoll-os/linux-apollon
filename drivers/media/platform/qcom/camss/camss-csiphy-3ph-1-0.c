@@ -49,6 +49,13 @@
 #define CSIPHY_3PH_CMN_CSI_COMMON_STATUSn(offset, common_status_offset, n) \
 	((offset) + (common_status_offset) + 0x4 * (n))
 
+/*
+ * The C-PHY T3 settle count, in the PHY's own counter units. Taken from the
+ * same working-stream dump; the D-PHY formula below computes a value for a
+ * signalling scheme this link does not use.
+ */
+#define CSIPHY_CPHY_SETTLE_CNT		0x1d
+
 #define CSIPHY_DEFAULT_PARAMS		0
 #define CSIPHY_LANE_ENABLE		1
 #define CSIPHY_SETTLE_CNT_LOWER_BYTE	2
@@ -991,6 +998,165 @@ static irqreturn_t csiphy_isr(int irq, void *dev)
 }
 
 /*
+ * 14nm 3PH v 1.2.1 C-PHY mode, three trios. Ported from the vendor tables and
+ * then corrected against a register dump of a live, working vendor stream:
+ * the kernel the device ships differs from its published source in several
+ * values, and the dump is what the hardware demonstrably works with.
+ */
+static const struct
+csiphy_lane_regs lane_regs_sm8250_cphy[] = {
+	/* trio 0 */
+	{0x015C, 0x46, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0990, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0994, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0998, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0990, 0x08, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0994, 0x08, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0998, 0x1A, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x098C, 0xAF, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0168, 0xAC, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x016C, 0x25, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0104, 0x06, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x010C, 0x12, 0x00, CSIPHY_SETTLE_CNT_LOWER_BYTE},
+	{0x0108, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
+	{0x0114, 0x20, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0150, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0188, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x018C, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0190, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0118, 0x3E, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x011C, 0x41, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0120, 0x41, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0124, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0128, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x012C, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0144, 0x22, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0160, 0x02, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x01CC, 0x41, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0164, 0x33, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x01DC, 0x50, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x09B0, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0800, 0x0E, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0984, 0x20, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x09B4, 0x03, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0980, 0x60, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0988, 0x05, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x09C0, 0x80, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x09C4, 0x7D, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x09C8, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x09D0, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
+	/* trio 1 */
+	{0x035C, 0x46, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A90, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A94, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A98, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A90, 0x08, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A94, 0x08, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A98, 0x1A, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A8C, 0xAF, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0368, 0xAC, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x036C, 0x25, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0304, 0x06, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x030C, 0x12, 0x00, CSIPHY_SETTLE_CNT_LOWER_BYTE},
+	{0x0308, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
+	{0x0314, 0x20, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0350, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0388, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x038C, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0390, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0318, 0x3E, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x031C, 0x41, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0320, 0x41, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0324, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0328, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x032C, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0344, 0x22, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0360, 0x02, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x03CC, 0x41, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0364, 0x33, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x03DC, 0x50, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0AB0, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0800, 0x0E, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A84, 0x20, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0AB4, 0x03, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A80, 0x60, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0A88, 0x05, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0AC0, 0x80, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0AC4, 0x7D, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0AC8, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0AD0, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
+	/* trio 2 */
+	{0x055C, 0x46, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B90, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B94, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B98, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B90, 0x08, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B94, 0x08, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B98, 0x1A, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B8C, 0xAF, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0568, 0xAC, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x056C, 0x25, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0504, 0x06, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x050C, 0x12, 0x00, CSIPHY_SETTLE_CNT_LOWER_BYTE},
+	{0x0508, 0x00, 0x00, CSIPHY_SETTLE_CNT_HIGHER_BYTE},
+	{0x0514, 0x20, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0550, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0588, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x058C, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0590, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0518, 0x3E, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x051C, 0x41, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0520, 0x41, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0524, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0528, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x052C, 0x00, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0544, 0x22, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0560, 0x02, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x05CC, 0x41, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0564, 0x33, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x05DC, 0x50, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0BB0, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0800, 0x0E, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B84, 0x20, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0BB4, 0x03, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B80, 0x60, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0B88, 0x05, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0BC0, 0x80, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0BC4, 0x7D, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0BC8, 0x7F, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0BD0, 0x01, 0x00, CSIPHY_DEFAULT_PARAMS},
+};
+
+/*
+ * A few settings depend on the link rate. These are the writes the vendor
+ * kernel makes on this SoC for the slowest bucket, which is the one a 4.1
+ * Gbit/s link selects; faster buckets are not described yet.
+ */
+static const struct csiphy_lane_regs lane_regs_sm8250_cphy_5700[] = {
+	{0x015C, 0x66, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x035C, 0x66, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x055C, 0x66, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x09B4, 0x03, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0AB4, 0x03, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0BB4, 0x03, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0144, 0x22, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0344, 0x22, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x0544, 0x22, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x016C, 0xAD, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x036C, 0xAD, 0x00, CSIPHY_DEFAULT_PARAMS},
+	{0x056C, 0xAD, 0x00, CSIPHY_DEFAULT_PARAMS},
+};
+
+static const struct csiphy_data_rate_regs data_rate_regs_sm8250_cphy[] = {
+	{
+		/* 2.5 Gsym/s at 2.28 bits per symbol */
+		.bandwidth = 5700000000ULL,
+		.regs = lane_regs_sm8250_cphy_5700,
+		.array_size = ARRAY_SIZE(lane_regs_sm8250_cphy_5700),
+	},
+};
+
+/*
  * csiphy_settle_cnt_calc - Calculate settle count value
  *
  * Helper function to calculate settle count value. This is
@@ -1085,16 +1251,19 @@ static void csiphy_gen1_config_lanes(struct csiphy_device *csiphy,
 }
 
 static void csiphy_gen2_config_lanes(struct csiphy_device *csiphy,
-				     u8 settle_cnt)
+				     const struct csiphy_lane_regs *r,
+				     int array_size, u8 settle_cnt)
 {
-	const struct csiphy_lane_regs *r = csiphy->regs->lane_regs;
-	int i, array_size = csiphy->regs->lane_array_size;
+	int i;
 	u32 val;
 
 	for (i = 0; i < array_size; i++, r++) {
 		switch (r->csiphy_param_type) {
 		case CSIPHY_SETTLE_CNT_LOWER_BYTE:
 			val = settle_cnt & 0xff;
+			break;
+		case CSIPHY_SETTLE_CNT_HIGHER_BYTE:
+			val = (settle_cnt >> 8) & 0xff;
 			break;
 		case CSIPHY_SKEW_CAL:
 			/* TODO: support application of skew from dt flag */
@@ -1148,6 +1317,47 @@ static bool csiphy_is_gen2(u32 version)
 	return ret;
 }
 
+/*
+ * csiphy_configure_data_rate - Apply the rate dependent C-PHY settings
+ *
+ * A handful of PHY registers have to match how fast the link runs. Work out
+ * the total rate on the wire and apply the first table entry that covers it.
+ */
+static void csiphy_configure_data_rate(struct csiphy_device *csiphy,
+				       struct csiphy_config *cfg, s64 link_freq)
+{
+	const struct csiphy_device_regs *regs = csiphy->regs;
+	u64 data_rate;
+	int i, j;
+
+	if (!regs->data_rate_regs || link_freq <= 0)
+		return;
+
+	/*
+	 * C-PHY moves 16 bits per 7 symbols on each trio, which the vendor
+	 * tables express as 2.28 bits per symbol. The table thresholds are
+	 * per trio, as in the vendor driver, where every rate up to the
+	 * 2.5 Gsym/s the PHY tops out at shares one register program - so
+	 * do not multiply by the trio count.
+	 */
+	data_rate = div_u64((u64)link_freq * 228, 100);
+
+	for (i = 0; i < regs->data_rate_array_size; i++) {
+		const struct csiphy_data_rate_regs *e = &regs->data_rate_regs[i];
+
+		if (data_rate > e->bandwidth)
+			continue;
+
+		for (j = 0; j < e->array_size; j++)
+			writel_relaxed(e->regs[j].reg_data,
+				       csiphy->base + e->regs[j].reg_addr);
+		return;
+	}
+
+	dev_warn_once(csiphy->camss->dev,
+		      "no C-PHY settings for a data rate of %llu\n", data_rate);
+}
+
 static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 				struct csiphy_config *cfg,
 				s64 link_freq, u8 lane_mask)
@@ -1155,34 +1365,77 @@ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
 	struct csiphy_lanes_cfg *c = &cfg->csi2->lane_cfg;
 	struct csiphy_device_regs *regs = csiphy->regs;
 	u8 settle_cnt;
+	u8 enable_mask;
 	u8 val;
 	int i;
 
-	settle_cnt = csiphy_settle_cnt_calc(link_freq, csiphy->timer_clk_rate);
+	if (cfg->csi2->cphy)
+		settle_cnt = CSIPHY_CPHY_SETTLE_CNT;
+	else
+		settle_cnt = csiphy_settle_cnt_calc(link_freq,
+						    csiphy->timer_clk_rate);
 
-	val = CSIPHY_3PH_CMN_CSI_COMMON_CTRL5_CLK_ENABLE;
-	for (i = 0; i < c->num_data; i++)
-		val |= BIT(c->data[i].pos * 2);
+	/*
+	 * D-PHY takes a lane per even bit plus the clock lane, while C-PHY
+	 * carries its clock in the trios and takes one odd bit per trio.
+	 */
+	if (cfg->csi2->cphy) {
+		val = 0;
+		for (i = 0; i < c->num_data; i++)
+			val |= BIT(c->data[i].pos * 2 + 1);
+	} else {
+		val = CSIPHY_3PH_CMN_CSI_COMMON_CTRL5_CLK_ENABLE;
+		for (i = 0; i < c->num_data; i++)
+			val |= BIT(c->data[i].pos * 2);
+	}
 
 	writel_relaxed(val, csiphy->base +
 		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 5));
+
+	enable_mask = val;
 
 	val = CSIPHY_3PH_CMN_CSI_COMMON_CTRL6_COMMON_PWRDN_B;
 	writel_relaxed(val, csiphy->base +
 		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 6));
 
-	val = 0x02;
-	writel_relaxed(val, csiphy->base +
-		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 7));
+	if (cfg->csi2->cphy) {
+		/*
+		 * The three-phase common configuration, from the same
+		 * working-stream dump: a different mode word in CTRL7, the
+		 * trio mask mirrored into CTRL55, and two words the D-PHY
+		 * path never touches. CTRL0 is set to the value the per-trio
+		 * sequence expects to find before it reprograms it.
+		 */
+		writel_relaxed(0x52, csiphy->base +
+			       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 7));
+		writel_relaxed(0x02, csiphy->base +
+			       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 0));
+		writel_relaxed(enable_mask, csiphy->base +
+			       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 55));
+		writel_relaxed(0x0e, csiphy->base +
+			       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 60));
+		writel_relaxed(0xcf, csiphy->base +
+			       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 63));
+	} else {
+		val = 0x02;
+		writel_relaxed(val, csiphy->base +
+			       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 7));
 
-	val = 0x00;
-	writel_relaxed(val, csiphy->base +
-		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 0));
+		val = 0x00;
+		writel_relaxed(val, csiphy->base +
+			       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 0));
+	}
 
-	if (csiphy_is_gen2(csiphy->camss->res->version))
-		csiphy_gen2_config_lanes(csiphy, settle_cnt);
-	else
+	if (cfg->csi2->cphy) {
+		csiphy_gen2_config_lanes(csiphy, regs->lane_regs_cphy,
+					 regs->lane_array_size_cphy, settle_cnt);
+		csiphy_configure_data_rate(csiphy, cfg, link_freq);
+	} else if (csiphy_is_gen2(csiphy->camss->res->version)) {
+		csiphy_gen2_config_lanes(csiphy, regs->lane_regs,
+					 regs->lane_array_size, settle_cnt);
+	} else {
 		csiphy_gen1_config_lanes(csiphy, cfg, settle_cnt);
+	}
 
 	/* IRQ_MASK registers - disable all interrupts */
 	for (i = 11; i < 22; i++) {
@@ -1234,6 +1487,11 @@ static int csiphy_init(struct csiphy_device *csiphy)
 	case CAMSS_8250:
 		regs->lane_regs = &lane_regs_sm8250[0];
 		regs->lane_array_size = ARRAY_SIZE(lane_regs_sm8250);
+		regs->lane_regs_cphy = &lane_regs_sm8250_cphy[0];
+		regs->lane_array_size_cphy = ARRAY_SIZE(lane_regs_sm8250_cphy);
+		regs->data_rate_regs = &data_rate_regs_sm8250_cphy[0];
+		regs->data_rate_array_size =
+			ARRAY_SIZE(data_rate_regs_sm8250_cphy);
 		break;
 	case CAMSS_8280XP:
 		regs->lane_regs = &lane_regs_sc8280xp[0];
