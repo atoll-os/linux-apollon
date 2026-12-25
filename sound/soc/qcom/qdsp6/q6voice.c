@@ -9,6 +9,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 #include <linux/spinlock.h>
 #include "q6afe.h"
 #include "q6cvp.h"
@@ -21,6 +22,12 @@
 
 /* the vendor HAL's default in-call volume index, sent as the step */
 #define Q6VOICE_RX_VOL_STEP				5
+/*
+ * The volume steps are in the calibration per network (GSM, LTE, ...), and the DSP
+ * refuses a step until the modem has said which network the call is on: ask again.
+ */
+#define Q6VOICE_RX_VOL_RETRY_MS				500
+#define Q6VOICE_RX_VOL_TRIES				20
 
 #define VSS_IMEMORY_CMD_MAP_PHYSICAL			0x00011334
 #define VSS_IMEMORY_CMD_UNMAP				0x00011337
@@ -103,6 +110,8 @@ struct q6voice_path {
 	/* Serialize access to voice path session */
 	struct mutex lock;
 	struct q6voice_path_runtime *runtime;
+	struct delayed_work vol_work;
+	unsigned int vol_tries;
 };
 
 struct q6voice {
@@ -338,6 +347,34 @@ out:
 	return ret;
 }
 
+static void q6voice_vol_work(struct work_struct *work)
+{
+	struct q6voice_path *p = container_of(to_delayed_work(work), struct q6voice_path,
+					      vol_work);
+	struct device *dev = p->v->dev;
+	struct q6voice_session *cvp;
+	int ret;
+
+	mutex_lock(&p->lock);
+	if (!p->runtime || p->runtime->started != 3)
+		goto out;
+	cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
+	if (!cvp)
+		goto out;
+
+	ret = q6cvp_set_rx_vol_step(cvp, Q6VOICE_RX_VOL_STEP);
+	p->vol_tries++;
+	if (!ret)
+		dev_info(dev, "rx volume set at try %u\n", p->vol_tries);
+	else if (p->vol_tries < Q6VOICE_RX_VOL_TRIES)
+		schedule_delayed_work(&p->vol_work,
+				      msecs_to_jiffies(Q6VOICE_RX_VOL_RETRY_MS));
+	else
+		dev_warn(dev, "failed to set rx volume: %d\n", ret);
+out:
+	mutex_unlock(&p->lock);
+}
+
 static int q6voice_path_start(struct q6voice_path *p)
 {
 	struct device *dev = p->v->dev;
@@ -404,10 +441,6 @@ static int q6voice_path_start(struct q6voice_path *p)
 		goto attach_err;
 	}
 
-	ret = q6cvp_set_rx_vol_step(cvp, Q6VOICE_RX_VOL_STEP);
-	if (ret)
-		dev_warn(dev, "failed to set rx volume: %d\n", ret);
-
 	ret = q6cvs_set_mute(cvs, true, p->tx_mute);
 	if (ret)
 		dev_warn(dev, "failed to set tx mute: %d\n", ret);
@@ -417,6 +450,9 @@ static int q6voice_path_start(struct q6voice_path *p)
 		dev_err(dev, "failed to start voice: %d\n", ret);
 		goto start_err;
 	}
+
+	p->vol_tries = 0;
+	mod_delayed_work(system_percpu_wq, &p->vol_work, 0);
 
 	return ret;
 
@@ -483,6 +519,9 @@ static void q6voice_path_stop(struct q6voice_path *p)
 	int ret;
 
 	dev_dbg(dev, "stop path %d\n", p->type);
+
+	/* not _sync: it takes the lock held here, and then finds the path stopped */
+	cancel_delayed_work(&p->vol_work);
 
 	ret = q6mvm_start(mvm, false);
 	if (ret)
@@ -563,6 +602,7 @@ static void q6voice_free(void *data)
 			q6voice_path_destroy(p);
 		}
 		mutex_unlock(&p->lock);
+		cancel_delayed_work_sync(&p->vol_work);
 		mutex_destroy(&p->lock);
 	}
 }
@@ -609,6 +649,7 @@ struct q6voice *q6voice_create(struct device *dev, bool cvd_v2_3)
 		p->tx_topo = VSS_IVOCPROC_TOPOLOGY_ID_NONE;
 		p->rx_topo = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
 		mutex_init(&p->lock);
+		INIT_DELAYED_WORK(&p->vol_work, q6voice_vol_work);
 	}
 
 	ret = devm_add_action(dev, q6voice_free, v);
