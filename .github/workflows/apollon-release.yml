@@ -22,7 +22,7 @@ jobs:
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             gcc libc6-dev gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu make bc bison flex libssl-dev libelf-dev \
-            python3 kmod gzip git ca-certificates perl > /dev/null
+            python3 kmod gzip zstd git ca-certificates perl > /dev/null
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
