@@ -1,9 +1,10 @@
 # Linux for the Xiaomi Mi 10T Pro (`apollon`)
 
-The kernel of [Atoll](https://github.com/atoll-os/atoll) on this phone. An early port: it was started from the phone's
-memory so far. `atoll/device/xiaomi-apollon` in Atoll says what works and makes the zip from a release of this branch.
+The kernel of [Atoll](https://github.com/atoll-os/atoll) on this phone. An early port, installed on one phone so far.
+`atoll/device/xiaomi-apollon` in Atoll says what works and makes the zip from a release of this branch.
 
-- Base: [sm8250-mainline](https://gitlab.postmarketos.org/soc/qualcomm-sm8250/linux) (3c5440e9d), Linux 7.2.0.
+- Base: [sm8250-mainline](https://gitlab.postmarketos.org/soc/qualcomm-sm8250/linux) at tag
+  `sm8250-7.2.0_git20261010` (3c5440e9dd3c), Linux 7.2.0, as one commit without its history.
 - On top: the patches of [OmamobileApollo](https://github.com/Imdabossou/OmamobileApollo), each a commit with its author.
   The board, panel and modem work goes back to [Clap404](https://github.com/Clap404/pmos-xiaomi-apollo), the cameras to
   [royka1](https://github.com/royka1/apollo-linux).
