@@ -506,6 +506,7 @@ struct aw8695_data {
 	bool running;
 	u8 gain;
 	bool stale;	/* reset, and not yet configured again */
+	bool playing;	/* the waveform loops; only play_work and halt use it */
 	struct work_struct play_work;
 	/* Parameters from devicetree */
 	u32 f0_preset;
@@ -680,6 +681,7 @@ static int aw8695_haptics_halt(struct aw8695_data *haptics)
 	unsigned int read_buf = 0;
 	struct device *dev = &haptics->client->dev;
 
+	haptics->playing = false;
 	err = regmap_update_bits(haptics->regmap, AW8695_GO,
 		AW8695_GO_ENABLE, 0);
 	if (err)
@@ -777,8 +779,10 @@ static int aw8695_haptics_start(struct aw8695_data *haptics)
 		return err;
 
 	/* Start vibration */
-	return regmap_update_bits(haptics->regmap, AW8695_GO,
+	err = regmap_update_bits(haptics->regmap, AW8695_GO,
 		AW8695_GO_ENABLE, AW8695_GO_ENABLE);
+	haptics->playing = !err;
+	return err;
 }
 
 static void aw8695_close(struct input_dev *input)
@@ -800,7 +804,13 @@ static void aw8695_haptics_play_work(struct work_struct *work)
 	struct device *dev = &haptics->client->dev;
 	int err;
 
-	if (haptics->running)
+	/*
+	 * A fade comes as a new level every 50 ms. Starting the motor again for
+	 * each makes it rattle, so change the strength of what plays.
+	 */
+	if (haptics->running && haptics->playing)
+		err = regmap_write(haptics->regmap, AW8695_DATDBG, haptics->gain);
+	else if (haptics->running)
 		err = aw8695_haptics_start(haptics);
 	else
 		err = aw8695_haptics_stop(haptics);
