@@ -1312,6 +1312,13 @@ static int bufreq_enc(struct hfi_plat_buffers_params *params, u32 buftype,
 	} else if (buftype == HFI_BUFFER_INTERNAL_SCRATCH_1(version)) {
 		bufreq->size = enc_ops->scratch1(width, height, num_ref,
 						 is_tenbit, num_vpp_pipes);
+		/*
+		 * The firmware asks for more than this for upright video of
+		 * 7680 to 8160 macroblocks (1080x1920), and crashes without:
+		 * up to 256 KiB more for H.264, 2 to 4 MiB for HEVC.
+		 */
+		if (height > width)
+			bufreq->size += SZ_4M;
 	} else if (buftype == HFI_BUFFER_INTERNAL_SCRATCH_2(version)) {
 		bufreq->size = enc_ops->scratch2(width, height, num_ref,
 						 is_tenbit);
