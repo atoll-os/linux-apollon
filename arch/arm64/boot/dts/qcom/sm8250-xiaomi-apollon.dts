@@ -22,10 +22,13 @@
 	};
 };
 
-/* charging stays as the bootloader left it */
-&pm8150b_charger { status = "disabled"; };
-/* the gauge only reads; without the charger it has no word on "charging" */
-&pm8150b_fg { /delete-property/ power-supplies; };
+/* charging stays as the bootloader left it: this driver only reads whether USB is there and how far the charge is */
+&pm8150b_charger {
+	compatible = "atoll,pm8150b-usb-monitor";
+	interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
+		     <0x2 0x10 0x1 IRQ_TYPE_EDGE_RISING>;
+	interrupt-names = "usbin-plugin", "chg-state-change";
+};
 &pm8150b_typec { status = "disabled"; };
 &pm8150b_vbus { status = "disabled"; };
 &i2c15 { status = "disabled"; };
