@@ -305,6 +305,7 @@
 
 /* Data Gain */
 #define AW8695_DATDBG				0x39
+#define AW8695_DATDBG_FULL			0x80	/* the waveform as it is */
 
 /* Boost Debug #4 */
 #define AW8695_BSTDBG4				0x3a
@@ -503,6 +504,7 @@ struct aw8695_data {
 	struct regmap *regmap;
 	struct gpio_desc *reset_gpio;
 	bool running;
+	u8 gain;
 	bool stale;	/* reset, and not yet configured again */
 	struct work_struct play_work;
 	/* Parameters from devicetree */
@@ -654,6 +656,14 @@ static int aw8695_haptics_play(struct input_dev *dev, void *data,
 	if (!level)
 		level = effect->u.rumble.weak_magnitude;
 
+	/*
+	 * 0x5fff is the force-feedback clients' ordinary rumble and what the
+	 * waveform is made for: it plays as it is from there up, and in
+	 * proportion below. Never above, which would overdrive the motor.
+	 */
+	if (level)
+		haptics->gain = clamp(level * AW8695_DATDBG_FULL / 0x5fff,
+				      1, AW8695_DATDBG_FULL);
 	haptics->running = level;
 	schedule_work(&haptics->play_work);
 
@@ -759,6 +769,10 @@ static int aw8695_haptics_start(struct aw8695_data *haptics)
 
 	/* Configure for RAM mode */
 	err = aw8695_set_work_mode(haptics, AW8695_RAM_MODE);
+	if (err)
+		return err;
+
+	err = regmap_write(haptics->regmap, AW8695_DATDBG, haptics->gain);
 	if (err)
 		return err;
 
