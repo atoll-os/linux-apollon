@@ -11,10 +11,12 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 
 #define AW8624_CHIPID			0x24
 #define AW8695_CHIPID			0x95
@@ -498,6 +500,16 @@ enum aw8695_work_mode {
 	AW8695_CONT_MODE,
 };
 
+/*
+ * Safety for whatever asks for vibration. Off and on again within REST_MS,
+ * RATTLE times in a row, makes the motor rattle: from then on a stop waits
+ * REST_MS for the next start, and the motor runs on between them. And it
+ * never runs longer than LIMIT_MS at a time.
+ */
+#define AW8695_REST_MS			30
+#define AW8695_RATTLE			2
+#define AW8695_LIMIT_MS			10000
+
 struct aw8695_data {
 	struct input_dev *input_dev;
 	struct i2c_client *client;
@@ -507,7 +519,12 @@ struct aw8695_data {
 	u8 gain;
 	bool stale;	/* reset, and not yet configured again */
 	bool playing;	/* the waveform loops; only play_work and halt use it */
-	struct work_struct play_work;
+	bool limited;	/* ran for LIMIT_MS: off until the next stop */
+	/* under the input device's event lock */
+	unsigned long stopped_at;
+	unsigned int quick;	/* starts in a row soon after a stop */
+	struct delayed_work play_work;
+	struct delayed_work limit_work;
 	/* Parameters from devicetree */
 	u32 f0_preset;
 	u32 f0_coefficient;
@@ -651,6 +668,7 @@ static int aw8695_haptics_play(struct input_dev *dev, void *data,
 			       struct ff_effect *effect)
 {
 	struct aw8695_data *haptics = input_get_drvdata(dev);
+	unsigned long delay = 0;
 	int level;
 
 	level = effect->u.rumble.strong_magnitude;
@@ -665,8 +683,23 @@ static int aw8695_haptics_play(struct input_dev *dev, void *data,
 	if (level)
 		haptics->gain = clamp(level * AW8695_DATDBG_FULL / 0x5fff,
 				      1, AW8695_DATDBG_FULL);
+
+	if (level && !haptics->running) {
+		if (time_before(jiffies, haptics->stopped_at +
+				msecs_to_jiffies(AW8695_REST_MS)))
+			haptics->quick = min(haptics->quick + 1, AW8695_RATTLE);
+		else
+			haptics->quick = 0;
+	} else if (!level) {
+		if (haptics->running)
+			haptics->stopped_at = jiffies;
+		haptics->limited = false;
+		if (haptics->quick >= AW8695_RATTLE)
+			delay = msecs_to_jiffies(AW8695_REST_MS);
+	}
+
 	haptics->running = level;
-	schedule_work(&haptics->play_work);
+	mod_delayed_work(system_wq, &haptics->play_work, delay);
 
 	return 0;
 }
@@ -724,6 +757,29 @@ static int aw8695_reload(struct aw8695_data *haptics)
 	return 0;
 }
 
+/*
+ * Whether the chip still holds what aw8695_init() wrote. It loses it when its
+ * supply drops, and then plays noise.
+ */
+static bool aw8695_configured(struct aw8695_data *haptics)
+{
+	const struct { unsigned int reg; u8 val; } want[] = {
+		{ AW8695_BSTDBG1, haptics->boost_debug[0] },
+		{ AW8695_BSTDBG2, haptics->boost_debug[1] },
+		{ AW8695_BSTDBG3, haptics->boost_debug[2] },
+		{ AW8695_TSET, haptics->tset },
+		{ AW8695_R_SPARE, haptics->r_spare },
+	};
+	unsigned int val;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(want); i++)
+		if (regmap_read(haptics->regmap, want[i].reg, &val) || val != want[i].val)
+			return false;
+
+	return true;
+}
+
 static int aw8695_haptics_stop(struct aw8695_data *haptics)
 {
 	int err;
@@ -743,6 +799,13 @@ static int aw8695_haptics_start(struct aw8695_data *haptics)
 	err = aw8695_haptics_stop(haptics);
 	if (err)
 		return err;
+
+	if (!aw8695_configured(haptics)) {
+		dev_warn_ratelimited(&haptics->client->dev, "The chip lost its settings, loading them\n");
+		err = aw8695_reload(haptics);
+		if (err)
+			return err;
+	}
 
 	/*
 	 * Woken straight from standby, the chip now and then ignores the next
@@ -782,6 +845,8 @@ static int aw8695_haptics_start(struct aw8695_data *haptics)
 	err = regmap_update_bits(haptics->regmap, AW8695_GO,
 		AW8695_GO_ENABLE, AW8695_GO_ENABLE);
 	haptics->playing = !err;
+	mod_delayed_work(system_wq, &haptics->limit_work,
+			 msecs_to_jiffies(AW8695_LIMIT_MS));
 	return err;
 }
 
@@ -791,7 +856,10 @@ static void aw8695_close(struct input_dev *input)
 	struct device *dev = &haptics->client->dev;
 	int err;
 
-	cancel_work_sync(&haptics->play_work);
+	/* Each can queue the other */
+	cancel_delayed_work_sync(&haptics->limit_work);
+	cancel_delayed_work_sync(&haptics->play_work);
+	cancel_delayed_work_sync(&haptics->limit_work);
 	err = aw8695_haptics_stop(haptics);
 	if (err)
 		dev_err(dev, "Failed to stop haptics: %d\n", err);
@@ -800,7 +868,7 @@ static void aw8695_close(struct input_dev *input)
 static void aw8695_haptics_play_work(struct work_struct *work)
 {
 	struct aw8695_data *haptics =
-		container_of(work, struct aw8695_data, play_work);
+		container_of(to_delayed_work(work), struct aw8695_data, play_work);
 	struct device *dev = &haptics->client->dev;
 	int err;
 
@@ -808,7 +876,9 @@ static void aw8695_haptics_play_work(struct work_struct *work)
 	 * A fade comes as a new level every 50 ms. Starting the motor again for
 	 * each makes it rattle, so change the strength of what plays.
 	 */
-	if (haptics->running && haptics->playing)
+	if (haptics->running && haptics->limited)
+		err = aw8695_haptics_stop(haptics);
+	else if (haptics->running && haptics->playing)
 		err = regmap_write(haptics->regmap, AW8695_DATDBG, haptics->gain);
 	else if (haptics->running)
 		err = aw8695_haptics_start(haptics);
@@ -817,6 +887,20 @@ static void aw8695_haptics_play_work(struct work_struct *work)
 
 	if (err)
 		dev_err(dev, "Failed to execute work command: %d\n", err);
+}
+
+static void aw8695_haptics_limit_work(struct work_struct *work)
+{
+	struct aw8695_data *haptics =
+		container_of(to_delayed_work(work), struct aw8695_data, limit_work);
+
+	if (!haptics->running)
+		return;
+
+	dev_warn_ratelimited(&haptics->client->dev, "Vibrating for %d s, stopping it\n",
+			     AW8695_LIMIT_MS / 1000);
+	haptics->limited = true;
+	mod_delayed_work(system_wq, &haptics->play_work, 0);
 }
 
 static void aw8695_hw_reset(struct aw8695_data *haptics)
@@ -1413,7 +1497,9 @@ static int aw8695_probe(struct i2c_client *client)
 	if (err)
 		return dev_err_probe(dev, err, "Failed to request interrupt\n");
 
-	INIT_WORK(&haptics->play_work, aw8695_haptics_play_work);
+	INIT_DELAYED_WORK(&haptics->play_work, aw8695_haptics_play_work);
+	INIT_DELAYED_WORK(&haptics->limit_work, aw8695_haptics_limit_work);
+	haptics->stopped_at = jiffies - msecs_to_jiffies(AW8695_REST_MS);
 
 	haptics->input_dev->name = "aw8695-haptics";
 	haptics->input_dev->close = aw8695_close;
