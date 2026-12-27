@@ -393,6 +393,8 @@ struct q6afe {
 	struct mutex lock;
 	struct aprv2_ibasic_rsp_result_t result;
 	wait_queue_head_t wait;
+	/* handle from the last answered hardware vote */
+	uint32_t hw_vote_handle;
 	struct list_head port_list;
 	spinlock_t port_list_lock;
 	/* ultrasound event listener (q6afe_us_register) */
@@ -1041,6 +1043,17 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 				wake_up(&afe->wait);
 			}
 			break;
+		case AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
+			/* only a refused vote is answered this way */
+			if (res->status) {
+				afe->result.status = res->status;
+				afe->result.opcode =
+					AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST;
+				wake_up(&afe->wait);
+			}
+			break;
+		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
+			break;
 		default:
 			dev_err(afe->dev, "Unknown cmd 0x%x\n",	res->opcode);
 			break;
@@ -1048,8 +1061,15 @@ static int q6afe_callback(struct apr_device *adev, const struct apr_resp_pkt *da
 	}
 		break;
 	case AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
+		/*
+		 * The answer holds one word, the handle to release the vote
+		 * with. There is no status in it.
+		 */
+		if (data->payload_size < sizeof(uint32_t))
+			break;
+		afe->hw_vote_handle = *(const uint32_t *)data->payload;
+		afe->result.status = 0;
 		afe->result.opcode = hdr->opcode;
-		afe->result.status = res->status;
 		wake_up(&afe->wait);
 		break;
 	case AFE_MI_ULTRASOUND_EVENT:
@@ -2149,10 +2169,15 @@ int q6afe_vote_lpass_core_hw(struct device *dev, uint32_t hw_block_id,
 
 	ret = afe_apr_send_pkt(afe, pkt, NULL,
 			       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
-	if (ret)
+	if (ret) {
 		dev_err(afe->dev, "AFE failed to vote (%d)\n", hw_block_id);
+		return ret;
+	}
 
-	return ret;
+	/* The clock framework's prepare lock keeps the votes one at a time */
+	*client_handle = afe->hw_vote_handle;
+
+	return 0;
 }
 EXPORT_SYMBOL(q6afe_vote_lpass_core_hw);
 
