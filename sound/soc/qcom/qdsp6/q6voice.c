@@ -103,6 +103,7 @@ struct q6voice_path_runtime {
 struct q6voice_path {
 	struct q6voice *v;
 
+	/* the modem's name for the sessions, not always this path's own */
 	enum q6voice_path_type type;
 	int tx_port, rx_port;
 	u32 tx_topo, rx_topo;
@@ -581,7 +582,7 @@ static void q6voice_path_stop(struct q6voice_path *p)
 	q6voice_cal_teardown(p);
 }
 
-static void q6voice_path_destroy(struct q6voice_path *p)
+static void q6voice_path_release(struct q6voice_path *p)
 {
 	struct q6voice_path_runtime *runtime = p->runtime;
 	enum q6voice_service_type svc;
@@ -592,7 +593,15 @@ static void q6voice_path_destroy(struct q6voice_path *p)
 	for (svc = 0; svc < Q6VOICE_SERVICE_COUNT; ++svc) {
 		if (runtime->sessions[svc])
 			q6voice_session_release(runtime->sessions[svc]);
+		runtime->sessions[svc] = NULL;
 	}
+}
+
+static void q6voice_path_destroy(struct q6voice_path *p)
+{
+	struct q6voice_path_runtime *runtime = p->runtime;
+
+	q6voice_path_release(p);
 
 	p->runtime = NULL;
 	kfree(runtime);
@@ -808,6 +817,49 @@ int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path, bool mut
 	return ret;
 }
 EXPORT_SYMBOL_GPL(q6voice_set_tx_mute);
+
+bool q6voice_get_second_line(struct q6voice *v)
+{
+	return v->paths[Q6VOICE_PATH_VOICEMMODE1].type == Q6VOICE_PATH_VOICEMMODE2;
+}
+EXPORT_SYMBOL_GPL(q6voice_get_second_line);
+
+int q6voice_set_second_line(struct q6voice *v, bool second)
+{
+	struct q6voice_path *p = &v->paths[Q6VOICE_PATH_VOICEMMODE1];
+	enum q6voice_path_type type = second ? Q6VOICE_PATH_VOICEMMODE2 :
+					       Q6VOICE_PATH_VOICEMMODE1;
+	bool running;
+	int ret = 0;
+
+	mutex_lock(&p->lock);
+	if (p->type == type)
+		goto out;
+
+	/* the sound may have started before anyone knew whose call it is */
+	running = p->runtime && p->runtime->started == 3;
+	if (running)
+		q6voice_path_stop(p);
+	if (p->runtime)
+		q6voice_path_release(p);
+
+	p->type = type;
+
+	if (running) {
+		ret = q6voice_path_start(p);
+		if (ret) {
+			dev_err(v->dev, "failed to change the line: %d\n", ret);
+			q6voice_path_release(p);
+			q6mvm_wake(false);
+			p->runtime->started = 0;
+		}
+	}
+out:
+	mutex_unlock(&p->lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6voice_set_second_line);
 
 bool q6voice_get_incall(struct q6voice *v, enum q6voice_path_type path, bool music)
 {

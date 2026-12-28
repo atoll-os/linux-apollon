@@ -38,5 +38,8 @@ bool q6voice_get_incall(struct q6voice *v, enum q6voice_path_type path, bool mus
 int q6voice_set_incall(struct q6voice *v, enum q6voice_path_type path, bool music, bool on);
 bool q6voice_get_tx_mute(struct q6voice *v, enum q6voice_path_type path);
 int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path, bool mute);
+/* VoiceMMode1's path carries the calls of the modem's second line instead of the first's */
+bool q6voice_get_second_line(struct q6voice *v);
+int q6voice_set_second_line(struct q6voice *v, bool second);
 
 #endif /* _Q6_VOICE_H */

@@ -314,6 +314,33 @@ static int q6voice_put_incall_switch(struct snd_kcontrol *kcontrol,
 	return ret ? ret : 1;
 }
 
+static int q6voice_get_line_switch(struct snd_kcontrol *kcontrol,
+				   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+
+	ucontrol->value.integer.value[0] =
+		q6voice_get_second_line(snd_soc_component_get_drvdata(c));
+
+	return 0;
+}
+
+static int q6voice_put_line_switch(struct snd_kcontrol *kcontrol,
+				   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+	bool second = ucontrol->value.integer.value[0];
+	int ret;
+
+	if (q6voice_get_second_line(v) == second)
+		return 0;
+
+	ret = q6voice_set_second_line(v, second);
+
+	return ret ? ret : 1;
+}
+
 static const char *const q6voice_cal_set_texts[] = { "None", "Handset", "Speaker" };
 static SOC_ENUM_SINGLE_DECL(q6voice_mmode1_cal_enum, VOICEMMODE1, 0, q6voice_cal_set_texts);
 
@@ -360,6 +387,8 @@ static const struct snd_kcontrol_new q6voice_kcontrols[] = {
 		       q6voice_get_incall_switch, q6voice_put_incall_switch),
 	SOC_SINGLE_EXT("VoiceMMode1 In-call Music", VOICEMMODE1, 1, 1, 0,
 		       q6voice_get_incall_switch, q6voice_put_incall_switch),
+	SOC_SINGLE_EXT("VoiceMMode1 Second Line Switch", VOICEMMODE1, 0, 1, 0,
+		       q6voice_get_line_switch, q6voice_put_line_switch),
 	SOC_SINGLE_EXT("VoiceMMode1 TX Topology", VOICEMMODE1, 1, S32_MAX, 0,
 		       q6voice_get_topology_kctrl, q6voice_put_topology_kctrl),
 	SOC_SINGLE_EXT("VoiceMMode1 RX Topology", VOICEMMODE1, 0, S32_MAX, 0,
