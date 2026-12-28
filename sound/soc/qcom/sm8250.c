@@ -410,6 +410,29 @@ static const struct snd_kcontrol_new sm8250_controls[] = {
 		     sm8250_tx3_channels_get, sm8250_tx3_channels_put),
 };
 
+/*
+ * Xiaomi Mi 10T: above 0 dB the earpiece amp distorts the ultrasound of the
+ * proximity sensor into a buzz one can hear. Cards without the control are
+ * left alone. snd_soc_limit_volume() refuses controls like this one, whose
+ * minimum is a register value above its number of steps.
+ */
+#define RCV_DIGITAL_0DB		817
+
+static int sm8250_late_probe(struct snd_soc_card *card)
+{
+	struct snd_kcontrol *kctl;
+
+	kctl = snd_soc_card_get_kcontrol(card, "RCV Digital PCM Volume");
+	if (kctl) {
+		struct soc_mixer_control *mc =
+			(struct soc_mixer_control *)kctl->private_value;
+
+		mc->platform_max = RCV_DIGITAL_0DB;
+	}
+
+	return 0;
+}
+
 static int sm8250_platform_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card;
@@ -438,6 +461,7 @@ static int sm8250_platform_probe(struct platform_device *pdev)
 	data->tx3_channels = 1;
 	card->controls = sm8250_controls;
 	card->num_controls = ARRAY_SIZE(sm8250_controls);
+	card->late_probe = sm8250_late_probe;
 	sm8250_add_be_ops(card);
 	return devm_snd_soc_register_card(dev, card);
 }
