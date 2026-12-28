@@ -33,6 +33,9 @@ void q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,
 /* calibration sets: 0 none, 1 handset, 2 speaker; a change during a call applies at once */
 unsigned int q6voice_get_cal_set(struct q6voice *v, enum q6voice_path_type path);
 int q6voice_set_cal_set(struct q6voice *v, enum q6voice_path_type path, unsigned int set);
+/* the in-call ports: the far end's voice out (record), sound to the far end in (music) */
+bool q6voice_get_incall(struct q6voice *v, enum q6voice_path_type path, bool music);
+int q6voice_set_incall(struct q6voice *v, enum q6voice_path_type path, bool music, bool on);
 bool q6voice_get_tx_mute(struct q6voice *v, enum q6voice_path_type path);
 int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path, bool mute);
 

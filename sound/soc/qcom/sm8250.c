@@ -172,6 +172,9 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	/* the ultrasound ports (vendor proximity): mono, 96 kHz */
 	else if (cpu_dai->id == TERTIARY_TDM_RX_1 || cpu_dai->id == TX_CODEC_DMA_TX_4)
 		channels->min = channels->max = 1;
+	/* one voice each way */
+	else if (cpu_dai->id == INCALL_RECORD_RX || cpu_dai->id == INCALL_MUSIC_TX)
+		channels->min = channels->max = 1;
 	else
 		channels->min = channels->max = 2;
 	/*

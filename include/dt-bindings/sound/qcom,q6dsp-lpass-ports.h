@@ -152,6 +152,9 @@
 #define LPI_MI2S_TX_4		146
 #define SENARY_MI2S_RX		147
 #define SENARY_MI2S_TX		148
+/* a voice call's own ports: the far end's voice, and sound sent to the far end */
+#define INCALL_RECORD_RX	149
+#define INCALL_MUSIC_TX		150
 
 #define LPASS_CLK_ID_PRI_MI2S_IBIT	1
 #define LPASS_CLK_ID_PRI_MI2S_EBIT	2

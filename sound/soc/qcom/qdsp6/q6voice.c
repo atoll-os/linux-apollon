@@ -95,6 +95,7 @@ static const char *const q6voice_cal_sets[] = { "none", "handset", "speaker" };
 struct q6voice_path_runtime {
 	struct q6voice_session *sessions[Q6VOICE_SERVICE_COUNT];
 	unsigned int started;
+	bool recording, playing;
 	struct q6voice_cal_buf cal[Q6VOICE_MAX_CAL];
 	unsigned int ncal;
 };
@@ -106,6 +107,7 @@ struct q6voice_path {
 	int tx_port, rx_port;
 	u32 tx_topo, rx_topo;
 	bool tx_mute;
+	bool record, music;
 	unsigned int cal_set;
 	/* Serialize access to voice path session */
 	struct mutex lock;
@@ -375,6 +377,39 @@ out:
 	mutex_unlock(&p->lock);
 }
 
+static int q6voice_path_incall(struct q6voice_path *p, bool record, bool music)
+{
+	struct q6voice_path_runtime *r = p->runtime;
+	struct q6voice_session *cvs = r->sessions[Q6VOICE_SERVICE_CVS];
+	int ret = 0, err;
+
+	if (r->recording != record) {
+		ret = q6cvs_record(cvs, record);
+		if (ret)
+			dev_warn(p->v->dev, "failed to %s in-call record: %d\n",
+				 record ? "start" : "stop", ret);
+		else
+			r->recording = record;
+	}
+	if (r->playing != music) {
+		err = q6cvs_playback(cvs, music);
+		if (err)
+			dev_warn(p->v->dev, "failed to %s in-call music: %d\n",
+				 music ? "start" : "stop", err);
+		else
+			r->playing = music;
+		ret = ret ?: err;
+	}
+
+	return ret;
+}
+
+/* the DSP's own mute leaves the music in: a muted call gets none */
+static int q6voice_path_incall_sync(struct q6voice_path *p)
+{
+	return q6voice_path_incall(p, p->record, p->music && !p->tx_mute);
+}
+
 static int q6voice_path_start(struct q6voice_path *p)
 {
 	struct device *dev = p->v->dev;
@@ -451,6 +486,9 @@ static int q6voice_path_start(struct q6voice_path *p)
 		goto start_err;
 	}
 
+	/* the call goes on without them */
+	q6voice_path_incall_sync(p);
+
 	p->vol_tries = 0;
 	mod_delayed_work(system_percpu_wq, &p->vol_work, 0);
 
@@ -522,6 +560,8 @@ static void q6voice_path_stop(struct q6voice_path *p)
 
 	/* not _sync: it takes the lock held here, and then finds the path stopped */
 	cancel_delayed_work(&p->vol_work);
+
+	q6voice_path_incall(p, false, false);
 
 	ret = q6mvm_start(mvm, false);
 	if (ret)
@@ -757,14 +797,44 @@ int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path, bool mut
 
 	mutex_lock(&p->lock);
 	p->tx_mute = mute;
-	if (p->runtime && p->runtime->started == 3)
+	if (p->runtime && p->runtime->started == 3) {
+		int err = q6voice_path_incall_sync(p);
+
 		ret = q6cvs_set_mute(p->runtime->sessions[Q6VOICE_SERVICE_CVS],
-				     true, mute);
+				     true, mute) ?: err;
+	}
 	mutex_unlock(&p->lock);
 
 	return ret;
 }
 EXPORT_SYMBOL_GPL(q6voice_set_tx_mute);
+
+bool q6voice_get_incall(struct q6voice *v, enum q6voice_path_type path, bool music)
+{
+	struct q6voice_path *p = &v->paths[path];
+
+	return music ? p->music : p->record;
+}
+EXPORT_SYMBOL_GPL(q6voice_get_incall);
+
+int q6voice_set_incall(struct q6voice *v, enum q6voice_path_type path, bool music, bool on)
+{
+	struct q6voice_path *p = &v->paths[path];
+	bool *want = music ? &p->music : &p->record;
+	int ret = 0;
+
+	mutex_lock(&p->lock);
+	*want = on;
+	if (p->runtime && p->runtime->started == 3)
+		ret = q6voice_path_incall_sync(p);
+	/* refused: off, as user space will take it */
+	if (ret && on)
+		*want = false;
+	mutex_unlock(&p->lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6voice_set_incall);
 
 MODULE_AUTHOR("Stephan Gerhold <stephan@gerhold.net>");
 MODULE_DESCRIPTION("Q6Voice driver");

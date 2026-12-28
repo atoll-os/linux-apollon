@@ -144,6 +144,10 @@
 #define AFE_PORT_ID_QUINARY_MI2S_TX	    0x1017
 #define AFE_PORT_ID_SENARY_MI2S_RX          0x1018
 #define AFE_PORT_ID_SENARY_MI2S_TX          0x1019
+/* no hardware: the voice stream reads and writes these in a call */
+#define AFE_PORT_ID_VOICE_RECORD_RX         0x8003
+#define AFE_PORT_ID_VOICE_PLAYBACK_TX       0x8005
+#define AFE_PARAM_ID_PSEUDO_PORT_CONFIG	    0x00010219
 
 /* Start of the range of port IDs for TDM devices. */
 #define AFE_PORT_ID_TDM_PORT_RANGE_START	0x9000
@@ -647,6 +651,15 @@ struct afe_param_id_usb_audio_svc_interval {
 	u32	svc_interval;
 } __packed;
 
+struct afe_param_id_pseudo_port_cfg {
+	u32 minor_version;
+	u16 bit_width;
+	u16 num_channels;
+	u16 data_format;
+	u16 timing_mode;
+	u32 sample_rate;
+} __packed;
+
 union afe_port_config {
 	struct afe_param_id_hdmi_multi_chan_audio_cfg hdmi_multi_ch;
 	struct afe_param_id_slimbus_cfg           slim_cfg;
@@ -654,6 +667,7 @@ union afe_port_config {
 	struct afe_param_id_tdm_cfg	tdm_cfg;
 	struct afe_param_id_cdc_dma_cfg	dma_cfg;
 	struct afe_param_id_usb_cfg usb_cfg;
+	struct afe_param_id_pseudo_port_cfg pseudo_cfg;
 } __packed;
 
 
@@ -766,6 +780,10 @@ static struct afe_port_map port_maps[AFE_PORT_MAX] = {
 				SENARY_MI2S_RX, 1, 1},
 	[SENARY_MI2S_TX] =   { AFE_PORT_ID_SENARY_MI2S_TX,
 				SENARY_MI2S_TX, 0, 1},
+	[INCALL_RECORD_RX] = { AFE_PORT_ID_VOICE_RECORD_RX,
+				INCALL_RECORD_RX, 0, 1},
+	[INCALL_MUSIC_TX] = { AFE_PORT_ID_VOICE_PLAYBACK_TX,
+				INCALL_MUSIC_TX, 1, 1},
 	[PRIMARY_TDM_RX_0] =  { AFE_PORT_ID_PRIMARY_TDM_RX,
 				PRIMARY_TDM_RX_0, 1, 1},
 	[PRIMARY_TDM_TX_0] =  { AFE_PORT_ID_PRIMARY_TDM_TX,
@@ -1539,6 +1557,26 @@ void q6afe_slim_port_prepare(struct q6afe_port *port,
 EXPORT_SYMBOL_GPL(q6afe_slim_port_prepare);
 
 /**
+ * q6afe_incall_port_prepare() - Prepare a voice call's record or music port
+ *
+ * @port: Instance of afe port
+ *
+ * One voice: mono, 16 bit, 48 kHz, paced by the DSP's timer.
+ */
+void q6afe_incall_port_prepare(struct q6afe_port *port)
+{
+	struct afe_param_id_pseudo_port_cfg *cfg = &port->port_cfg.pseudo_cfg;
+
+	cfg->minor_version = 1;
+	cfg->bit_width = 16;
+	cfg->num_channels = 1;
+	cfg->data_format = 0;
+	cfg->timing_mode = 1;
+	cfg->sample_rate = 48000;
+}
+EXPORT_SYMBOL_GPL(q6afe_incall_port_prepare);
+
+/**
  * q6afe_tdm_port_prepare() - Prepare tdm afe port.
  *
  * @port: Instance of afe port
@@ -2067,6 +2105,10 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 		break;
 	case AFE_PORT_ID_USB_RX:
 		cfg_type = AFE_PARAM_ID_USB_AUDIO_CONFIG;
+		break;
+	case AFE_PORT_ID_VOICE_RECORD_RX:
+	case AFE_PORT_ID_VOICE_PLAYBACK_TX:
+		cfg_type = AFE_PARAM_ID_PSEUDO_PORT_CONFIG;
 		break;
 	default:
 		dev_err(dev, "Invalid port id 0x%x\n", port_id);

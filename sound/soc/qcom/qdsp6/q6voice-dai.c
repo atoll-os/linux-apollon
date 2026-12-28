@@ -275,6 +275,45 @@ static int q6voice_put_tx_switch(struct snd_kcontrol *kcontrol,
 	return ret ? ret : 1;
 }
 
+/* shift: 0 = the far end's voice to the record port, 1 = the music port to the far end */
+static int q6voice_get_incall_switch(struct snd_kcontrol *kcontrol,
+				     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+	enum q6voice_path_type path = q6voice_get_path(mc->reg);
+
+	if (path >= Q6VOICE_PATH_COUNT)
+		return -EINVAL;
+
+	ucontrol->value.integer.value[0] = q6voice_get_incall(v, path, mc->shift);
+
+	return 0;
+}
+
+static int q6voice_put_incall_switch(struct snd_kcontrol *kcontrol,
+				     struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
+	struct q6voice *v = snd_soc_component_get_drvdata(c);
+	enum q6voice_path_type path = q6voice_get_path(mc->reg);
+	bool on = ucontrol->value.integer.value[0];
+	int ret;
+
+	if (path >= Q6VOICE_PATH_COUNT)
+		return -EINVAL;
+	if (q6voice_get_incall(v, path, mc->shift) == on)
+		return 0;
+
+	ret = q6voice_set_incall(v, path, mc->shift, on);
+
+	return ret ? ret : 1;
+}
+
 static const char *const q6voice_cal_set_texts[] = { "None", "Handset", "Speaker" };
 static SOC_ENUM_SINGLE_DECL(q6voice_mmode1_cal_enum, VOICEMMODE1, 0, q6voice_cal_set_texts);
 
@@ -317,6 +356,10 @@ static const struct snd_kcontrol_new q6voice_kcontrols[] = {
 		     q6voice_get_cal_kctrl, q6voice_put_cal_kctrl),
 	SOC_SINGLE_EXT("VoiceMMode1 Capture Switch", VOICEMMODE1, 0, 1, 0,
 		       q6voice_get_tx_switch, q6voice_put_tx_switch),
+	SOC_SINGLE_EXT("VoiceMMode1 In-call Record", VOICEMMODE1, 0, 1, 0,
+		       q6voice_get_incall_switch, q6voice_put_incall_switch),
+	SOC_SINGLE_EXT("VoiceMMode1 In-call Music", VOICEMMODE1, 1, 1, 0,
+		       q6voice_get_incall_switch, q6voice_put_incall_switch),
 	SOC_SINGLE_EXT("VoiceMMode1 TX Topology", VOICEMMODE1, 1, S32_MAX, 0,
 		       q6voice_get_topology_kctrl, q6voice_put_topology_kctrl),
 	SOC_SINGLE_EXT("VoiceMMode1 RX Topology", VOICEMMODE1, 0, S32_MAX, 0,
