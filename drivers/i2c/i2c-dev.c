@@ -254,6 +254,14 @@ static noinline int i2cdev_ioctl_rdwr(struct i2c_client *client,
 	if (!data_ptrs)
 		return -ENOMEM;
 
+	/* A chip with a driver is not to be played with behind its back */
+	for (i = 0; i < nmsgs; i++) {
+		if (i2cdev_check_addr(client->adapter, msgs[i].addr)) {
+			kfree(data_ptrs);
+			return -EBUSY;
+		}
+	}
+
 	res = 0;
 	for (i = 0; i < nmsgs; i++) {
 		/* Limit the size of the message to a sane amount */
@@ -411,7 +419,7 @@ static long i2cdev_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if ((arg > 0x3ff) ||
 		    (((client->flags & I2C_M_TEN) == 0) && arg > 0x7f))
 			return -EINVAL;
-		if (cmd == I2C_SLAVE && i2cdev_check_addr(client->adapter, arg))
+		if (i2cdev_check_addr(client->adapter, arg))
 			return -EBUSY;
 		/* REVISIT: address could become busy later */
 		client->addr = arg;
