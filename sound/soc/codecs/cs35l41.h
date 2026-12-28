@@ -36,6 +36,9 @@ struct cs35l41_private {
 	/* amp input cut while its firmware is started or stopped */
 	unsigned int pcm_src;
 	bool silent;
+	/* powered up before its clock: the start is finished once that runs */
+	struct delayed_work late_start;
+	unsigned int late_tries;
 };
 
 int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg);
