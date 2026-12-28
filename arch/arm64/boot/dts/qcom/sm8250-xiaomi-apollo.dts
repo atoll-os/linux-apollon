@@ -112,6 +112,7 @@
 		pinctrl-0 = <&bt_en_active>, <&wlan_en_active>;
 		pinctrl-1 = <&bt_en_sleep>, <&wlan_en_sleep>;
 		vddaon-supply = <&vreg_s6a_0p95>;
+		vddasd-supply = <&vreg_l16a_3p0>;
 		vddpmu-supply = <&vreg_s6a_0p95>;
 		vddrfa0p95-supply = <&vreg_s6a_0p95>;
 		vddrfa1p3-supply = <&vreg_s8c_1p35>;
@@ -181,6 +182,17 @@
 	 */
 	us_stub: audio-codec-stub {
 		compatible = "linux,spdif-dit";
+		#sound-dai-cells = <0>;
+	};
+
+	/* of its own: a codec that two back ends share leads DPCM to the wrong one */
+	incall_music_stub: audio-codec-stub-music {
+		compatible = "linux,spdif-dit";
+		#sound-dai-cells = <0>;
+	};
+
+	incall_record_stub: audio-codec-stub-record {
+		compatible = "linux,spdif-dir";
 		#sound-dai-cells = <0>;
 	};
 
@@ -353,6 +365,14 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
+		/* Bluetooth's antenna supply: without it the range is very short */
+		vreg_l16a_3p0: ldo16 {
+			regulator-name = "vreg_l16a_3p0";
+			regulator-min-microvolt = <3024000>;
+			regulator-max-microvolt = <3304000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
 		vreg_l17a_3p0: ldo17 {
 			regulator-name = "vreg_l17a_3p0";
 			regulator-min-microvolt = <2496000>;
@@ -475,6 +495,19 @@
 
 &tlmm {
 	gpio-reserved-ranges = <28 4>, <40 4>;
+};
+
+/*
+ * No driver is built for the crypto engine (the CPU's own instructions are
+ * faster), and a device that never probes keeps every bus, DDR included, at
+ * the full speed of the boot: awake and asleep.
+ */
+&crypto {
+	status = "disabled";
+};
+
+&cryptobam {
+	status = "disabled";
 };
 
 &ufs_mem_hc {
@@ -1155,6 +1188,17 @@
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
 		direction = <Q6ASM_DAI_TX>;
 	};
+
+	/* a call on a headset: to the far end, and from it */
+	dai@4 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA5>;
+		direction = <Q6ASM_DAI_RX>;
+	};
+
+	dai@5 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA6>;
+		direction = <Q6ASM_DAI_TX>;
+	};
 };
 
 &rxmacro {
@@ -1217,6 +1261,22 @@
 		};
 	};
 
+	mm5-dai-link {
+		link-name = "MultiMedia5";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA5>;
+		};
+	};
+
+	mm6-dai-link {
+		link-name = "MultiMedia6";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA6>;
+		};
+	};
+
 	speaker-dai-link {
 		link-name = "Tertiary TDM Playback";
 
@@ -1259,6 +1319,38 @@
 
 		codec {
 			sound-dai = <&txmacro 1>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	incall-music-dai-link {
+		link-name = "In-call Music";
+
+		cpu {
+			sound-dai = <&q6afedai INCALL_MUSIC_TX>;
+		};
+
+		codec {
+			sound-dai = <&incall_music_stub>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	incall-record-dai-link {
+		link-name = "In-call Record";
+
+		cpu {
+			sound-dai = <&q6afedai INCALL_RECORD_RX>;
+		};
+
+		codec {
+			sound-dai = <&incall_record_stub>;
 		};
 
 		platform {
@@ -1533,7 +1625,7 @@
 
 &cci0_i2c0 {
 	/* Rear wide */
-	camera@3d {
+	camera_wide: camera@3d {
 		compatible = "samsung,s5khmx";
 		reg = <0x3d>;
 
@@ -1560,11 +1652,12 @@
 				data-lanes = <1 2 3>;
 				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
 				/*
-				 * Symbol rates, C-PHY: 4x4 binned, 24 Mpixel crop,
-				 * 4K, 27 Mpixel
+				 * Symbol rates, C-PHY: 4x4 binned, 1080p, 24 Mpixel
+				 * crop, 4K, 27 Mpixel
 				 */
-				link-frequencies = /bits/ 64 <603114035 880000000
-							      1792000000 1798400000>;
+				link-frequencies = /bits/ 64 <603114035 748800000
+							      880000000 1792000000
+							      1798400000>;
 				remote-endpoint = <&csiphy0_ep>;
 			};
 		};
@@ -1585,6 +1678,26 @@
 		reg = <0x50>;
 		read-only;
 		vcc-supply = <&vreg_l1c_1p8>;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			camera_wide_ois_adjustment: adjustment@ba6 {
+				reg = <0xba6 0x26>;
+			};
+		};
+	};
+
+	/* The wide module's optical stabiliser; its rail is the lens motor's */
+	stabiliser@e {
+		compatible = "xiaomi,apollo-ois";
+		reg = <0x0e>;
+		vdd-supply = <&vreg_l6p>;
+		nvmem-cells = <&camera_wide_ois_adjustment>;
+		nvmem-cell-names = "adjustment";
+		xiaomi,camera = <&camera_wide>;
 	};
 };
 
@@ -1696,6 +1809,17 @@
 				remote-endpoint = <&csiphy4_ep>;
 			};
 		};
+	};
+};
+
+/* The notification light, beside the earpiece; the chip's red and green aren't fitted */
+&pm8150l_lpg {
+	status = "okay";
+
+	led@3 {
+		reg = <3>;
+		color = <LED_COLOR_ID_WHITE>;
+		function = LED_FUNCTION_INDICATOR;
 	};
 };
 
