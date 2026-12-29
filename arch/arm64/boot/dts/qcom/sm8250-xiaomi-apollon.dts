@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
  * Xiaomi Mi 10T Pro (apollon) for Atoll. The board is the Mi 10T's (apollo); this file switches off what was not
- * tried on this phone yet: charging, the modem and the fingerprint reader.
+ * tried on this phone yet: charging and the fingerprint reader.
  */
 #include "sm8250-xiaomi-apollo.dts"
 
@@ -32,8 +32,3 @@
 &pm8150b_typec { status = "disabled"; };
 &pm8150b_vbus { status = "disabled"; };
 &i2c15 { status = "disabled"; };
-
-/* modem */
-&sdx55m_pon { status = "disabled"; };
-&pcie2 { status = "disabled"; };
-&pcie2_phy { status = "disabled"; };
