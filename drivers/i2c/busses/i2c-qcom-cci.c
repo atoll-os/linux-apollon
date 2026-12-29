@@ -77,6 +77,7 @@
 #define CCI_I2C_REPORT		8
 #define CCI_I2C_WRITE		9
 #define CCI_I2C_READ		10
+#define CCI_I2C_WRITE_DISABLE_P	11
 
 #define CCI_I2C_REPORT_IRQ_EN	BIT(8)
 
@@ -330,8 +331,12 @@ static int cci_validate_queue(struct cci *cci, u8 master, u8 queue)
 	return cci_run_queue(cci, master, queue);
 }
 
-static int cci_i2c_read(struct cci *cci, u16 master,
-			u16 addr, u8 *buf, u16 len)
+/*
+ * @reg: up to three bytes to write first, without a STOP before the read: some
+ * chips forget at a STOP which register was asked for.
+ */
+static int cci_i2c_read(struct cci *cci, u16 master, u16 addr,
+			const u8 *reg, u16 reg_len, u8 *buf, u16 len)
 {
 	u32 val, words_read, words_exp;
 	u8 queue = QUEUE_1;
@@ -348,6 +353,13 @@ static int cci_i2c_read(struct cci *cci, u16 master,
 
 	val = CCI_I2C_SET_PARAM | (addr & 0x7f) << 4;
 	writel(val, cci->base + CCI_I2C_Mm_Qn_LOAD_DATA(master, queue));
+
+	if (reg_len) {
+		val = CCI_I2C_WRITE_DISABLE_P | reg_len << 4;
+		for (i = 0; i < reg_len; i++)
+			val |= reg[i] << (8 * (i + 1));
+		writel(val, cci->base + CCI_I2C_Mm_Qn_LOAD_DATA(master, queue));
+	}
 
 	val = CCI_I2C_READ | len << 4;
 	writel(val, cci->base + CCI_I2C_Mm_Qn_LOAD_DATA(master, queue));
@@ -434,14 +446,25 @@ static int cci_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 
 retry:
 	for (i = 0; i < num; i++) {
-		if (msgs[i].flags & I2C_M_RD)
+		if (msgs[i].flags & I2C_M_RD) {
 			ret = cci_i2c_read(cci, cci_master->master,
-					   msgs[i].addr, msgs[i].buf,
-					   msgs[i].len);
-		else
+					   msgs[i].addr, NULL, 0,
+					   msgs[i].buf, msgs[i].len);
+		} else if (i + 1 < num && msgs[i].len && msgs[i].len <= 3 &&
+			   (msgs[i + 1].flags & I2C_M_RD) &&
+			   msgs[i + 1].addr == msgs[i].addr) {
+			ret = cci_i2c_read(cci, cci_master->master,
+					   msgs[i].addr,
+					   msgs[i].buf, msgs[i].len,
+					   msgs[i + 1].buf, msgs[i + 1].len);
+			if (ret < 0)
+				break;
+			i++;
+		} else {
 			ret = cci_i2c_write(cci, cci_master->master,
 					    msgs[i].addr, msgs[i].buf,
 					    msgs[i].len);
+		}
 
 		if (ret < 0)
 			break;
@@ -796,7 +819,7 @@ static const struct cci_data cci_v2_data = {
 		.thd_dat = 16,
 		.thd_sta = 15,
 		.tbuf = 24,
-		.scl_stretch_en = 0,
+		.scl_stretch_en = 1,
 		.trdhld = 3,
 		.tsp = 3
 	},
