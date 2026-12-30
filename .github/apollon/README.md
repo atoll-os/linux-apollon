@@ -8,7 +8,7 @@ The kernel of [Atoll](https://github.com/atoll-os/atoll) on this phone. An early
 - On top: the patches of [OmamobileApollo](https://github.com/Imdabossou/OmamobileApollo), each a commit with its author.
   The board, panel and modem work goes back to [Clap404](https://github.com/Clap404/pmos-xiaomi-apollo), the cameras to
   [royka1](https://github.com/royka1/apollo-linux).
-- `sm8250-xiaomi-apollon.dts` switches off what was not tried on this phone: charging, the modem, the fingerprint reader.
+- `sm8250-xiaomi-apollon.dts` switches off what was not tried on this phone: charging and the fingerprint reader.
   `sm8250-xiaomi-apollon-probe.dts` also switches off the storage, for tests with a system from memory.
 
 **Charging:** the charger driver of the base counts the charge voltage in the steps of another chip and asks for 4.93 V
